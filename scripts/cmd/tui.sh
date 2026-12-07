@@ -10,7 +10,7 @@ clashtui() {
 打开终端可视化管理：代理开关、内核与自启、订阅和节点、端口与配置。
 Language / 语言：可选择 English、简体中文；选择后立即生效并自动保存。
 方向键或 j/k 移动，Enter 或数字键选择，q/Esc 返回；输入留空取消。
-首页快捷键：o 启用代理，f 关闭终端代理，x 停止内核，n 选节点，s 切换订阅，a 添加订阅。
+首页快捷键：o 启用代理，f 关闭终端代理，x 停止内核，n 选节点，s 切换订阅，a 添加订阅，l 切换语言。
 代理开关在退出 TUI 后同步到当前终端。
 HELP
         return 0 ;;
@@ -57,25 +57,22 @@ _tui_run() {
     trap 'exit 143' TERM
     trap 'exit 129' HUP
     printf '\033[?1049h'
-    while _tui_menu 'Overview' 'Kernel & startup' 'Subscriptions' 'Nodes & latency' \
-        'Proxy ports' 'Proxy settings' 'Dashboard & secret' 'Logs & diagnostics' 'Terminal proxy' 'Language / 语言'; do
+    while _tui_menu 'Overview' 'Terminal proxy' 'Subscriptions & nodes' 'Kernel & startup' \
+        'Proxy ports' 'Settings' 'Logs & diagnostics'; do
         case $_TUI_CHOICE in
-        0) _tui_kernel ;;
+        0) _tui_terminal_proxy ;;
         1) _tui_subscriptions ;;
-        2) _tui_nodes ;;
+        2) _tui_kernel ;;
         3) _tui_ports ;;
-        4) _tui_settings ;;
-        5) _tui_dashboard ;;
-        6) _tui_diagnostics ;;
-        7) _tui_terminal_proxy ;;
-        8) _tui_language_menu ;;
+        4) _tui_preferences ;;
+        5) _tui_diagnostics ;;
+        language) _tui_language_menu ;;
         on) _tui_quick _tui_proxy on ;;
         off) _tui_quick _tui_proxy off ;;
         stop) _tui_confirm 'Stop the kernel for all connected clients?' && _tui_quick _tui_proxy stop ;;
         node) _tui_pick_node ;;
         subscription) _tui_pick_subscription ;;
         add) _tui_input 'Subscription URL' && _tui_quick clashsub add --use "$_TUI_VALUE" ;;
-
         esac
     done
     return 0
@@ -87,7 +84,8 @@ _tui_text() { LC_ALL=C printf '%s' "$1" | LC_ALL=C tr -d '\000-\037\177'; }
 # Fit untrusted labels without wrapping; combining marks take no extra cells.
 _tui_line() {
     local text char code cells=0 size=1 i limit=${2:-$((${_TUI_COLUMNS:-80} - 2))}
-    text=$(_tui_text "$1")
+    text=$1
+    if [[ $text == *[[:cntrl:]]* ]]; then text=$(_tui_text "$text"); fi
     for ((i=0; i<${#text}; i++)); do
         char=${text:i:1}
         printf -v code '%d' "'$char"
@@ -95,15 +93,18 @@ _tui_line() {
         if ((code >= 0x300 && code <= 0x36f || code >= 0xfe00 && code <= 0xfe0f || code == 0x200d)); then size=0
         elif ((code >= 0x1100 && code <= 0x115f || code >= 0x2e80 && code <= 0xa4cf || code >= 0xac00 && code <= 0xd7a3 || code >= 0xf900 && code <= 0xfaff || code >= 0xfe10 && code <= 0xfe6f || code >= 0xff01 && code <= 0xff60 || code >= 0x1f000)); then size=2; fi
         if ((cells + size > limit)); then break; fi
-        printf '%s' "$char"
         cells=$((cells + size))
     done
+    printf '%s' "${text:0:i}"
     if [ "$#" -gt 2 ]; then
         printf '%*s' "$((limit - cells))" ''
-        [ "$_TUI_COLOR" != true ] || printf '\033[2m'
+        if [ "$_TUI_COLOR" = true ] && [ "${_TUI_FOCUS:-false}" = false ]; then printf '\033[2m'; fi
         local _TUI_COLUMNS=$((${_TUI_COLUMNS:-80} - limit))
         _tui_line "  $3"
     else
+        if [ "${_TUI_FOCUS:-false}" = true ] && [ "$_TUI_COLOR" = true ]; then
+            printf '%*s' "$((limit - cells))" ''
+        fi
         # Each cached row must be paintable independently of adjacent rows.
         [ "$_TUI_COLOR" != true ] || printf '\033[0m'
         printf '\n'
@@ -113,14 +114,11 @@ _tui_line() {
 _tui_description() {
     case $1 in
     'Kernel & startup') _tui_tr 'Start, stop, restart and login startup' ;;
-    'Subscriptions') _tui_tr 'Add links and manage subscription updates' ;;
-    'Nodes & latency') _tui_tr 'Choose routes and compare latency' ;;
+    'Subscriptions & nodes') _tui_tr 'Switch subscription, choose a node or test latency' ;;
+    'Settings') _tui_tr 'Routing, dashboard and language' ;;
     'Proxy ports') _tui_tr 'HTTP / SOCKS listeners and addresses' ;;
-    'Proxy settings') _tui_tr 'Routing mode, LAN access and TUN' ;;
-    'Dashboard & secret') _tui_tr 'Web dashboard and controller access' ;;
     'Logs & diagnostics') _tui_tr 'Inspect logs, status and configuration' ;;
     'Terminal proxy') _tui_tr 'Control the proxy for your current shell' ;;
-    'Language / 语言') printf 'English / 简体中文' ;;
     esac
 }
 
@@ -143,6 +141,10 @@ _tui_rule() {
 
 _tui_header() {
     local state mode='unknown' port='unknown' startup='unavailable' subscription http_address socks_address terminal_proxy=disabled
+    [ "$_TUI_COLOR" != true ] || printf '\033[1;36m'
+    _tui_line "  CLASHCTL   /   $(_tui_tr "$1")"
+    _tui_rule
+    [ "$1" = Overview ] || return 0
     detect_service_manager
     state=$(service_state 2>/dev/null) || state=unknown
     if [ -f "$CLASH_CONFIG_RUNTIME" ]; then
@@ -160,12 +162,13 @@ _tui_header() {
         subscription=$("$BIN_YQ" -r '.use // ""' "$CLASH_PROFILES_META" 2>/dev/null) || subscription=$(_tui_tr 'Cannot read subscription')
     else subscription=''; fi
     [ -n "$subscription" ] || subscription=$(_tui_tr 'No active subscription')
-    [ "$_TUI_COLOR" != true ] || printf '\033[1;36m'
-    _tui_line "  CLASHCTL   /   $(_tui_tr "$1")"
-    _tui_rule
     [ "$_TUI_COLOR" != true ] || { if [ "$state" = running ]; then printf '\033[32m'; else printf '\033[33m'; fi; }
     _tui_line "  $(_tui_tr "$state")  /  $(_tui_tr "$mode")  /  :$port"
-    _tui_line "$(_tui_say '  Service: %s    Login startup: %s    Terminal proxy: %s' "$service_manager" "$(_tui_tr "$startup")" "$(_tui_tr "$terminal_proxy")")"
+    if [ "${_TUI_COLUMNS:-80}" -ge 80 ]; then
+        _tui_line "$(_tui_say '  Service: %s    Login startup: %s    Terminal proxy: %s' "$service_manager" "$(_tui_tr "$startup")" "$(_tui_tr "$terminal_proxy")")"
+    else
+        _tui_line "$(_tui_say '  Terminal proxy: %s' "$(_tui_tr "$terminal_proxy")")"
+    fi
     _tui_line "$(_tui_say '  Subscription: %s' "$subscription")"
     if _proxy_addresses "$CLASH_CONFIG_RUNTIME" false 2>/dev/null; then
         _tui_line "  HTTP ${http_address:-—}  /  SOCKS ${socks_address:-—}"
@@ -211,7 +214,7 @@ _tui_invalidate_frame() {
 }
 
 _tui_build_frame() {
-    local header=$1 selected=$2 rows=$3 i start=0 visible label
+    local header=$1 selected=$2 rows=$3 i start=0 visible label header_breaks _TUI_FOCUS=false
     shift 3
     local -a items=("$@")
     if [ "$rows" -lt 15 ] || [ "${_TUI_COLUMNS:-80}" -lt 40 ]; then
@@ -221,34 +224,46 @@ _tui_build_frame() {
         return
     fi
     printf '%s\n\n' "$header"
-    visible=$((rows - 13))
+    header_breaks=${header//[^$'\n']/}
+    visible=$((rows - ${#header_breaks} - 8))
     [ "$visible" -le "${#items[@]}" ] || visible=${#items[@]}
     [ "$selected" -lt "$visible" ] || start=$((selected - visible + 1))
     for ((i=start; i<start+visible; i++)); do
         label=${items[i]}
         [ "${_TUI_RAW_ITEMS:-false}" = true ] || label=$(_tui_tr "$label")
         if [ "$i" -eq "$selected" ]; then
-            [ "$_TUI_COLOR" != true ] || printf '\033[1;36m'
-            _tui_menu_row "  > $((i + 1))  $label" "${items[i]}"
+            _TUI_FOCUS=true
+            [ "$_TUI_COLOR" != true ] || printf '\033[1;7m'
+            _tui_menu_row "  ▸ $((i + 1))  $label" "${items[i]}"
         else
+            _TUI_FOCUS=false
             _tui_menu_row "    $((i + 1))  $label" "${items[i]}"
         fi
     done
+    _TUI_FOCUS=false
     _tui_rule
     if [ "${_TUI_PAGE:-}" = Overview ]; then
-        _tui_line "  $(_tui_tr 'o Enable  f Disable  x Stop  n Nodes  s Subscriptions  a Add')"
+        if [ "${_TUI_COLUMNS:-80}" -ge 80 ]; then
+            _tui_line "  $(_tui_tr 'o Enable  f Disable  x Stop  n Nodes  s Subscriptions  a Add')   l Language/语言"
+        else
+            _tui_line "  $(_tui_tr 'o On  f Off  n Nodes')   l 语言"
+        fi
+    elif [ "${_TUI_SEARCHABLE:-false}" = true ]; then
+        _tui_line "  $((selected + 1))/${#items[@]}   $(_tui_tr '/ Search')  ${_TUI_PICK_HINT:-}"
     else
-        _tui_line "  $((selected + 1)) / ${#items[@]}   $(_tui_tr 'Home/End: first/last') $([ "${_TUI_SEARCHABLE:-false}" != true ] || _tui_tr '/: search')"
+        _tui_line "  $((selected + 1))/${#items[@]}   $(_tui_tr 'Home/End: first/last')"
     fi
-    _tui_line "$(_tui_tr '  Up/Down or j/k: move   Enter: select   q/Esc: back')"
-    _tui_line "$(_tui_tr '  Number keys select immediately.')"
-    [ "$_TUI_COLOR" != true ] || printf '\033[2m'
-    _tui_line "  ${_TUI_NOTICE:-$(_tui_tr 'Ready')}"
+    if [ "${_TUI_COLUMNS:-80}" -lt 55 ]; then
+        _tui_line "  $(_tui_tr '↑↓ Move  ↵ Open  1–9  q Back')"
+    else
+        _tui_line "  $(_tui_tr '↑↓ Move  Enter Open  1–9 Jump  q Back')"
+    fi
+    if [ -n "${_TUI_NOTICE:-}" ]; then _tui_line "  $_TUI_NOTICE"; fi
 }
 
 _tui_menu() {
     local title=$1 selected key tail rows columns rc header='' frame refresh=true previous_columns=0
-    local _TUI_PAGE=$1
+    local _TUI_PAGE=$1 last_header last_selected=-1 last_rows=0 last_width=0
     shift
     local -a items=("$@")
     [ "${#items[@]}" -gt 0 ] || return 1
@@ -264,8 +279,12 @@ _tui_menu() {
             refresh=false
             previous_columns=$columns
         fi
-        frame=$(_tui_build_frame "$header" "$selected" "$rows" "${items[@]}") || return 1
-        _tui_render_frame "$frame" "$rows" "$columns"
+        if [ "$selected" != "$last_selected" ] || [ "$rows" != "$last_rows" ] ||
+            [ "$columns" != "$last_width" ] || [ "$header" != "${last_header:-}" ]; then
+            frame=$(_tui_build_frame "$header" "$selected" "$rows" "${items[@]}") || return 1
+            _tui_render_frame "$frame" "$rows" "$columns"
+            last_selected=$selected last_rows=$rows last_width=$columns last_header=$header
+        fi
         rc=0
         IFS= read -rsn1 -t 2 key || rc=$?
         if [ "$rc" -gt 128 ]; then refresh=true; continue; fi
@@ -283,6 +302,7 @@ _tui_menu() {
         if [ "$rows" -lt 15 ] || [ "$columns" -lt 40 ]; then continue; fi
         if [ "$title" = Overview ]; then
             case $key in
+            l) _TUI_CHOICE=language; return 0 ;;
             o) _TUI_CHOICE=on; return 0 ;;
             f) _TUI_CHOICE=off; return 0 ;;
             x) _TUI_CHOICE=stop; return 0 ;;
@@ -312,20 +332,28 @@ _tui_menu() {
 
 # Run in this UI shell so proxy environment changes are retained. Logs stay private.
 _tui_quick() {
-    local output rc=0
+    local output rc=0 previous_report
     output=$(mktemp "${TMPDIR:-/tmp}/clashctl-tui-action.XXXXXX") || return 1
     _TUI_ACTION_OUTPUT=$output
-    _tui_invalidate_frame
-    printf '\033[H\033[?25l'
-    _tui_line "$(_tui_tr 'Working...')"
+    previous_report=$(stat -c %i -- "$CLASH_PROXY_REPORT" 2>/dev/null) || previous_report=''
+    printf '\033[?25l%s' "$(_tui_tr 'Working...')"
     "$@" >"$output" 2>&1 || rc=$?
+    printf '\r\033[K'
     if [ "$rc" -eq 0 ]; then
         if [ "$1" = _tui_proxy ]; then
             _TUI_NOTICE=$(_tui_tr 'Done. Proxy changes apply to your shell when you exit.')
         else
             _TUI_NOTICE=$(_tui_tr 'Done.')
         fi
+        # The start hook replaces the report atomically only on an actual start.
+        if [ -f "$CLASH_PROXY_REPORT" ] && [ "$(stat -c %i -- "$CLASH_PROXY_REPORT")" != "$previous_report" ]; then
+            _tui_invalidate_frame
+            printf '\033[H\033[J'
+            _show_proxy_startup_report
+            _tui_pause
+        fi
     else
+        _tui_invalidate_frame
         printf '\033[H\033[J'
         _TUI_NOTICE=$(_tui_tr 'Operation failed.')
         cat -- "$output"
@@ -341,8 +369,11 @@ _tui_quick() {
 _tui_choose() {
     local title=$1 query='' i _TUI_SEARCHABLE=true _TUI_RAW_ITEMS=true
     shift
+    local _TUI_PICK_HINT=''
     local -a original=("$@") filtered=() indices=()
     [ "${#original[@]}" -gt 0 ] || return 1
+    _TUI_SELECTIONS[$title]=${_TUI_ACTIVE_INDEX:-0}
+    if [ -n "${_TUI_ACTIVE_INDEX:-}" ]; then _TUI_PICK_HINT=$(_tui_tr '● Active'); fi
     while :; do
         filtered=(); indices=()
         for ((i=0; i<${#original[@]}; i++)); do
@@ -367,7 +398,7 @@ _tui_choose() {
 }
 
 _tui_pick_subscription() {
-    local values current name
+    local values current name _TUI_ACTIVE_INDEX=
     local -a names=() labels=()
     if ! values=$(_sub_names) || ! current=$(_sub_current); then
         _TUI_NOTICE=$(_tui_tr 'Cannot read subscription')
@@ -375,8 +406,11 @@ _tui_pick_subscription() {
     fi
     while IFS= read -r name; do
         [ -n "$name" ] || continue
+        if [ "$name" = "$current" ]; then
+            _TUI_ACTIVE_INDEX=${#names[@]}
+            labels+=("● $name")
+        else labels+=("  $name"); fi
         names+=("$name")
-        if [ "$name" = "$current" ]; then labels+=("● $name"); else labels+=("  $name"); fi
     done <<<"$values"
     if [ "${#names[@]}" -eq 0 ]; then
         _tui_input 'Subscription URL' && _tui_quick clashsub add --use "$_TUI_VALUE"
@@ -388,7 +422,7 @@ _tui_pick_subscription() {
 }
 
 _tui_pick_node() {
-    local data values group name current
+    local data values group name current _TUI_ACTIVE_INDEX=
     local -a names=() labels=()
     _tui_quick clashstart || return 1
     # Keep a useful diagnostic if either the request or JSON decoding fails.
@@ -407,8 +441,11 @@ _tui_pick_node() {
     names=()
     while IFS= read -r name; do
         [ -n "$name" ] || continue
+        if [ "$name" = "$current" ]; then
+            _TUI_ACTIVE_INDEX=${#names[@]}
+            labels+=("● $name")
+        else labels+=("  $name"); fi
         names+=("$name")
-        if [ "$name" = "$current" ]; then labels+=("● $name"); else labels+=("  $name"); fi
     done <<<"$values"
     [ "${#names[@]}" -gt 0 ] || { _TUI_NOTICE=$(_tui_tr 'No nodes in this group.'); return 1; }
     _TUI_NOTICE=''
@@ -484,9 +521,9 @@ _tui_terminal_proxy() {
     while _tui_menu 'Terminal proxy' 'Enable proxy (start kernel if needed)' \
         'Disable proxy (keep kernel running)' 'Disable proxy and stop kernel'; do
         case $_TUI_CHOICE in
-        0) _tui_action _tui_proxy on ;;
-        1) _tui_action _tui_proxy off ;;
-        2) _tui_action _tui_proxy stop ;;
+        0) _tui_quick _tui_proxy on ;;
+        1) _tui_quick _tui_proxy off ;;
+        2) _tui_confirm 'Stop the kernel for all connected clients?' && _tui_quick _tui_proxy stop ;;
         esac
     done
 }
@@ -509,30 +546,39 @@ _tui_proxy_env_fish() { set_system_proxy && _dump_proxy_env_fish; }
 
 _tui_subscription_node() { clashstart && clashnode use "$@"; }
 
-_tui_nodes() {
-    while _tui_menu 'Nodes & latency' 'List policy groups' 'Switch node' 'Switch node with latency' 'Test group latency'; do
+_tui_subscriptions() {
+    while _tui_menu 'Subscriptions & nodes' 'Switch subscription' 'Add & activate subscription' \
+        'Select node for current subscription' 'Select node with latency' 'Update all subscriptions' \
+        'List subscriptions' 'Subscription tools'; do
         case $_TUI_CHOICE in
-        0) _tui_action clashnode list ;;
-        1) _tui_pick_node ;;
-        2) _tui_action clashnode use --delay ;;
-        3) _tui_action clashnode delay ;;
+        0) _tui_pick_subscription ;;
+        1) _tui_input 'Subscription URL' && _tui_action clashsub add --use "$_TUI_VALUE" ;;
+        2) _tui_pick_node ;;
+        3) _tui_action _tui_subscription_node --delay ;;
+        4) _tui_action clashsub update --all ;;
+        5) _tui_action clashsub list ;;
+        6) _tui_subscription_tools ;;
         esac
     done
 }
 
-_tui_subscriptions() {
-    while _tui_menu 'Subscriptions' 'List subscriptions' 'Add & activate subscription' \
-        'Switch subscription' 'Update all subscriptions' 'Delete subscription' 'Subscription log' \
-        'Select node for current subscription' 'Select node with latency'; do
+_tui_subscription_tools() {
+    while _tui_menu 'Subscription tools' 'List policy groups' 'Test group latency' 'Subscription log' 'Delete subscription'; do
         case $_TUI_CHOICE in
-        0) _tui_action clashsub list ;;
-        1) _tui_input 'Subscription URL' && _tui_action clashsub add --use "$_TUI_VALUE" ;;
-        2) _tui_pick_subscription ;;
-        3) _tui_action clashsub update --all ;;
-        4) _tui_action clashsub del ;;
-        5) _tui_action clashsub log ;;
-        6) _tui_pick_node ;;
-        7) _tui_action _tui_subscription_node --delay ;;
+        0) _tui_action clashnode list ;;
+        1) _tui_action clashnode delay ;;
+        2) _tui_action clashsub log ;;
+        3) _tui_action clashsub del ;;
+        esac
+    done
+}
+
+_tui_preferences() {
+    while _tui_menu 'Settings' 'Proxy settings' 'Dashboard & secret' 'Language / 语言'; do
+        case $_TUI_CHOICE in
+        0) _tui_settings ;;
+        1) _tui_dashboard ;;
+        2) _tui_language_menu ;;
         esac
     done
 }
@@ -662,6 +708,6 @@ _tui_language_menu() {
         case $_TUI_CHOICE in
         0) _tui_set_language en ;;
         1) _tui_set_language zh-CN ;;
-        esac
+        esac && _TUI_NOTICE=$(_tui_tr 'Language saved.') || _TUI_NOTICE=$(_tui_tr 'Cannot save the language preference.')
     fi
 }

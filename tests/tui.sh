@@ -40,7 +40,13 @@ service_stop() { [ ! -f "$CLASHCTL_HOME/fail-stop" ] || return 1; echo stop >>"$
 service_enable() { echo enable >>"$CLASHCTL_HOME/actions"; }
 service_disable() { echo disable >>"$CLASHCTL_HOME/actions"; }
 systemctl() { [ "$2" = is-enabled ] && { echo disabled; return 1; }; return 99; }
-_kernel_start() { service_start; }
+_kernel_start() {
+    if [ -e "$CLASHCTL_HOME/test-report" ]; then
+        printf '%s\\t%s\\t%s\\t%s\\t%s\\n' http://old socks5h://old Yes http://new socks5h://new >"$CLASH_PROXY_REPORT.new"
+        mv -- "$CLASH_PROXY_REPORT.new" "$CLASH_PROXY_REPORT"
+    fi
+    service_start
+}
 tunstatus() { return 1; }
 ''')
     (home / 'scripts/cmd/zz-fixture.sh').write_text('clashsub() {\n    printf \'sub:%s\\n\' "$*" >>"$CLASHCTL_HOME/actions"\n    echo \'Subscription operation complete (fixture).\'\n}\n')
@@ -116,7 +122,7 @@ tunstatus() { return 1; }
     result = run('_TUI_COLOR=false; _TUI_COLUMNS=40; _TUI_PAGE=Overview; '
                  '_tui_build_frame $\'Title\\nRule\\nState\\nService\\nSub\\nAddress\' 8 15 '
                  'one two three four five six seven eight nine')
-    assert '> 9  nine' in result.stdout and '    1  one' not in result.stdout
+    assert '▸ 9  nine' in result.stdout and '    1  one' not in result.stdout
     assert len(result.stdout.splitlines()) < 15
     result = run('declare -A _TUI_SELECTIONS=(); calls=0; '
                  '_tui_menu() { calls=$((calls+1)); if [ "$calls" = 1 ]; then _TUI_CHOICE=search; '
@@ -132,6 +138,10 @@ tunstatus() { return 1; }
                  '_node_curl() { printf \'%s\' \'{"proxies":{"Group":{"type":"Selector",'
                  '"now":"Tokyo","all":["Tokyo","Hong Kong"]}}}\'; }; _tui_pick_node')
     assert 'node:use -- Group Hong Kong' in (home / 'actions').read_text()
+    result = run('declare -A _TUI_SELECTIONS=(); _tui_quick() { "$@"; }; '
+                 '_sub_current() { echo Beta; }; '
+                 '_tui_menu() { _TUI_CHOICE=${_TUI_SELECTIONS[$1]}; }; _tui_pick_subscription')
+    assert (home / 'actions').read_text().splitlines()[-1] == 'sub:use Beta'
     result = run('_tui_quick() { return 0; }; _node_curl() { echo broken-json; }; '
                  'if _tui_pick_node 2>/dev/null; then exit 1; fi; printf "%s" "$_TUI_NOTICE"')
     assert result.stdout == 'Cannot read nodes. Check the controller.'
@@ -142,9 +152,19 @@ tunstatus() { return 1; }
     assert len(colored) < 15 and all(line.endswith('\x1b[0m') for line in colored if '\x1b' in line)
     assert '\x1b[0m' not in colored, 'standalone reset takes up a screen row'
 
+    selected_rows = [line for line in colored if '\x1b[1;7m' in line]
+    assert len(selected_rows) == 1
+    focused = selected_rows[0].removeprefix('\x1b[1;7m').removesuffix('\x1b[0m')
+    assert focused.startswith('  ▸ 1  ') and len(focused) == 88, repr(focused)
+    assert '\x1b' not in focused, 'focus must extend across both columns'
+    compact = run('_TUI_LANGUAGE=zh-CN; _TUI_COLOR=false; _TUI_COLUMNS=40; _TUI_PAGE=Settings; '
+                  '_tui_build_frame Header 1 15 "Proxy settings" "Language / 语言"').stdout
+    assert '▸ 2  Language / 语言' in compact and '\x1b' not in compact
+    assert 'q 返回' in compact
+
     # Drive the real UI through a PTY. Verify keyboard navigation, saved ports,
     # start/stop dispatch, normal exit and signal cleanup without host services.
-    def session(shell='bash', interrupt=False, proxy=None, language=None, quick=False):
+    def session(shell='bash', interrupt=False, proxy=None, language=None, quick=False, resize=False):
         master, slave = pty.openpty()
         fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack('HHHH', 35, 110, 0, 0))
         original = termios.tcgetattr(slave)
@@ -180,41 +200,50 @@ tunstatus() { return 1; }
         try:
             saved_language = home / 'data/tui-language'
             chinese = saved_language.exists() and saved_language.read_text().strip() == 'zh-CN'
-            expect('按数字键直接选择。' if chinese else 'Number keys select immediately.')
+            expect('1–9 直达  q 返回' if chinese else '1–9 Jump  q Back')
             if language is not None:
                 if language == 'view-zh':
                     assert chinese
-                    send('1')
+                    send('3')
                     expect('启动内核')
-                    expect('按数字键直接选择。')
+                    expect('1–9 直达  q 返回')
                     send('q')
-                    expect('按数字键直接选择。')
+                    expect('1–9 直达  q 返回')
                     send('q')
                 else:
-                    send('9')
+                    send('l')
                     expect('Language / 语言')
                     expect('简体中文')
-                    expect('按数字键直接选择。' if chinese else 'Number keys select immediately.')
+                    expect('1–9 直达  q 返回' if chinese else '1–9 Jump  q Back')
                     send('2' if language == 'zh-CN' else '1')
                     if language == 'zh-CN':
                         expect('内核与自启')
-                        expect('按数字键直接选择。')
+                        expect('1–9 直达  q 返回')
                         send('4')
                         expect('代理端口')
-                        expect('按数字键直接选择。')
+                        expect('1–9 直达  q 返回')
                         send('1')
                         expect('留空取消')
                         send('not-a-port\n')
                         expect('端口必须是 0 到 65535 之间的整数。')
                         expect('按任意键返回')
                         send('x')
-                        expect('按数字键直接选择。')
+                        expect('1–9 直达  q 返回')
                         send('q')
-                        expect('按数字键直接选择。')
+                        expect('1–9 直达  q 返回')
                     else:
                         expect('Kernel & startup')
-                        expect('Number keys select immediately.')
+                        expect('1–9 Jump  q Back')
                     send('q')
+            elif resize:
+                fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack('HHHH', 12, 35, 0, 0))
+                expect('q: exit')
+                send('o')  # hidden shortcuts are disabled while clipped
+                fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack('HHHH', 15, 40, 0, 0))
+                expect('q Back')
+                send('G')
+                expect('▸ 6  Logs & diagnostics')
+                send('q')
             elif interrupt:
                 os.killpg(process.pid, signal.SIGTERM)
             elif proxy is not None:
@@ -223,57 +252,76 @@ tunstatus() { return 1; }
                     if proxy in ('stop', 'failed-stop'):
                         expect('[y/N]')
                         send('y\n')
+                    if proxy == 'on' and (home / 'test-report').exists():
+                        for label in ('Previous HTTP', 'http://old', 'Port conflict', 'Yes', 'Current HTTP', 'http://new'):
+                            expect(label)
+                        expect('Press any key to return')
+                        send('z')
                     if proxy.startswith('failed'):
                         expect('Press any key to return')
                         send('z')
-                        expect('Number keys select immediately.')
+                        expect('1–9 Jump  q Back')
                     else:
                         expect('Done.')
                     send('q')
                 else:
-                    send('8')
-                    expect('Number keys select immediately.')
+                    send('1')
+                    expect('1–9 Jump  q Back')
                     key = {'on': '1', 'failed-on': '1', 'off': '2', 'stop': '3', 'failed-stop': '3'}[proxy]
                     send(key)
-                    expect('Press any key to return')
-                    send('x')
-                    expect('Number keys select immediately.')
+                    if key == '3':
+                        expect('[y/N]')
+                        send('y\n')
+                    if proxy.startswith('failed'):
+                        expect('Press any key to return')
+                        send('x')
+                        expect('1–9 Jump  q Back')
+                    else:
+                        expect('Done.')
                     send('qq')
             elif shell == 'bash':
                 # One full idle refresh interval must leave the terminal untouched.
                 assert not select.select([master], [], [], 2.5)[0], 'idle TUI repainted unchanged content'
-                send('4')
+                send('5')
+                expect('Dashboard & secret')
+                send('2')
+                expect('Change controller secret')
+                send('q')
+                expect('Language / 语言')
+                send('q')
                 expect('Proxy ports')
-                expect('Number keys select immediately.')
+                send('4')
+                expect('Mixed HTTP + SOCKS port')
+                expect('1–9 Jump  q Back')
                 send('\r')
                 expect('empty cancels')
                 send('40125\n')
                 expect('Press any key to return')
                 send('x')
-                expect('Number keys select immediately.')
+                expect('1–9 Jump  q Back')
                 send('q')
-                expect('Number keys select immediately.')
+                expect('1–9 Jump  q Back')
                 send('g\x1b[B')
-                expect('> 2  Subscriptions')
+                expect('▸ 2  Subscriptions & nodes')
                 send('\x1b[A')
-                expect('> 1  Kernel & startup')
-                send('\r')
-                expect('Number keys select immediately.')
+                expect('▸ 1  Terminal proxy')
+                send('3')
+                expect('1–9 Jump  q Back')
                 send('1')
                 expect('Press any key to return')
                 send('x')
-                expect('Number keys select immediately.')
+                expect('1–9 Jump  q Back')
                 send('2')
                 expect('[y/N]')
                 send('y\n')
                 expect('Press any key to return')
                 send('x')
-                expect('Number keys select immediately.')
+                expect('1–9 Jump  q Back')
                 send('q')
-                expect('Number keys select immediately.')
+                expect('1–9 Jump  q Back')
                 send('2')
                 expect('Add & activate subscription')
-                expect('Number keys select immediately.')
+                expect('1–9 Jump  q Back')
                 send('2')
                 expect('empty cancels')
                 send('\x1b[200~https://example.invalid/visible-token\x1b[201~')
@@ -282,22 +330,22 @@ tunstatus() { return 1; }
                 expect('Press any key to return')
                 assert b'visible-token' in transcript, 'subscription URL was not echoed'
                 send('x')
-                expect('Number keys select immediately.')
-                send('3')
+                expect('1–9 Jump  q Back')
+                send('1')
                 expect('Beta')
-                expect('Number keys select immediately.')
+                expect('1–9 Jump  q Back')
                 send('2')
                 expect('Done.')
-                send('7')
+                send('3')
                 expect('Hong Kong')
-                expect('Number keys select immediately.')
+                expect('1–9 Jump  q Back')
                 send('2')
                 expect('Done.')
-                send('8')
+                send('4')
                 expect('Node selected (fixture).')
                 expect('Press any key to return')
                 send('x')
-                expect('Number keys select immediately.')
+                expect('1–9 Jump  q Back')
                 send('qq')
             else:
                 send('q')
@@ -344,7 +392,12 @@ tunstatus() { return 1; }
     for shell in ('zsh', 'fish'):
         assert shutil.which(shell), f'{shell} is required'
         session(shell)
+    session(resize=True)
     session(interrupt=True)
+    (home / 'running').unlink(missing_ok=True)
+    (home / 'test-report').touch()
+    session(proxy='on', quick=True)
+    (home / 'test-report').unlink()
     for shell in ('bash', 'zsh', 'fish'):
         session(shell, proxy='on')
         assert (home / 'running').exists()
@@ -381,7 +434,7 @@ tunstatus() { return 1; }
         session(shell, language='en')
         assert language_file.read_text() == 'en\n'
     (home / 'data/profiles.yaml').write_text('use: direct\n')
-    result = run('_TUI_COLOR=false; _TUI_LANGUAGE=zh-CN; _tui_header test')
+    result = run('_TUI_COLOR=false; _TUI_LANGUAGE=zh-CN; _tui_header Overview')
     assert '当前订阅：direct' in result.stdout
     language_file.write_text('$(touch "$CLASHCTL_HOME/injected")\n')
     assert run('_tui_load_language; printf "%s" "$_TUI_LANGUAGE"').stdout == 'en'
