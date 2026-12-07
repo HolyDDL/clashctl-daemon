@@ -295,7 +295,7 @@ _install_prepare_source() {
 
 # nohup 没有服务文件，只接管命令行、可执行文件和属主都精确匹配旧安装的进程。
 _install_legacy_nohup_command() {
-    local legacy=$1 kernel=$2 runtime="$legacy/data/runtime.yaml"
+    local legacy=$1 kernel=$2 runtime="$1/data/runtime.yaml"
     [ "$existing_kind" != legacy-v1 ] || runtime="$legacy/resources/runtime.yaml"
     legacy_nohup_command=("$legacy/bin/$kernel" -d "$legacy/resources" -f "$runtime")
     legacy_nohup_log="$legacy/resources/$kernel.log"

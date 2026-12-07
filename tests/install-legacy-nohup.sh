@@ -40,41 +40,37 @@ CLASHCTL_INSTALL_RUNNING=1 . "$REPO_DIR/install.sh"
 . "$REPO_DIR/scripts/lib/service-process.sh"
 . "$REPO_DIR/scripts/lib/operation-lock.sh"
 detect_service_manager() { service_manager=nohup; }
-legacy="$WORK_DIR/old"
-mkdir -p "$legacy/bin" "$legacy/resources"
-cp /bin/sleep "$legacy/bin/mihomo"
+legacy_dir="$WORK_DIR/old"
+mkdir -p "$legacy_dir/bin" "$legacy_dir/resources"
+cc -Wall -Wextra -Werror -O2 -o "$WORK_DIR/kernel" "$REPO_DIR/tests/fixtures/mihomo.c"
+install -m 0700 "$WORK_DIR/kernel" "$legacy_dir/bin/mihomo"
 existing_kind=legacy-v1
-_install_legacy_nohup_command "$legacy" mihomo
-[ "${legacy_nohup_command[*]}" = "$legacy/bin/mihomo -d $legacy/resources -f $legacy/resources/runtime.yaml" ] ||
+_install_legacy_nohup_command "$legacy_dir" mihomo
+[ "${legacy_nohup_command[*]}" = "$legacy_dir/bin/mihomo -d $legacy_dir/resources -f $legacy_dir/resources/runtime.yaml" ] ||
     fail 'master nohup command does not match its runtime layout'
 existing_kind=legacy-v2
-_install_legacy_nohup_command "$legacy" mihomo
-[ "${legacy_nohup_command[*]}" = "$legacy/bin/mihomo -d $legacy/resources -f $legacy/data/runtime.yaml" ] ||
+_install_legacy_nohup_command "$legacy_dir" mihomo
+[ "${legacy_nohup_command[*]}" = "$legacy_dir/bin/mihomo -d $legacy_dir/resources -f $legacy_dir/data/runtime.yaml" ] ||
     fail 'legacy v2 nohup command does not match its runtime layout'
 existing_kind=legacy-v1
-_install_legacy_nohup_command() {
-    legacy_nohup_command=("$1/bin/$2" 30)
-    legacy_nohup_log="$1/resources/$2.log"
-}
+_install_legacy_nohup_command "$legacy_dir" mihomo
 legacy_nohup_active=false
 legacy_nohup_found=false
 legacy_nohup_pid=''
 legacy_nohup_starttime=''
 legacy_nohup_argv_hex=''
 legacy_nohup_exe_id=''
-legacy_nohup_log=''
-declare -a legacy_nohup_command=()
-expected=$(_service_process_values_argv_hex "$legacy/bin/mihomo" 30)
+expected=$(_service_process_values_argv_hex "${legacy_nohup_command[@]}")
 
-"$legacy/bin/mihomo" 30 &
+"${legacy_nohup_command[@]}" &
 old_pid=$!
 for ((i=0; i<100; i++)); do
-    _service_process_snapshot "$old_pid" "$legacy/bin/mihomo" "$expected" && break
+    _service_process_snapshot "$old_pid" "$legacy_dir/bin/mihomo" "$expected" && break
     sleep 0.01
 done
-_service_process_snapshot "$old_pid" "$legacy/bin/mihomo" "$expected" || fail 'old process did not start'
+_service_process_snapshot "$old_pid" "$legacy_dir/bin/mihomo" "$expected" || fail 'old process did not start'
 stopped_pid=$old_pid
-_install_legacy_service_prepare "$legacy" mihomo || fail 'old nohup process was not stopped'
+_install_legacy_service_prepare "$legacy_dir" mihomo || fail 'old nohup process was not stopped'
 [ "$legacy_nohup_active" = true ] || fail 'old nohup process was not recorded'
 ! _service_process_identity_matches "$old_pid" "$legacy_nohup_starttime" \
     "$legacy_nohup_argv_hex" "$legacy_nohup_exe_id" || fail 'old nohup process is still active'
@@ -85,7 +81,7 @@ operation_lock_acquire || fail 'operation lock was not acquired'
 _install_legacy_service_restore mihomo || fail 'old nohup process was not restored'
 restored_pid=$legacy_nohup_pid
 [ "$restored_pid" != "$stopped_pid" ] || fail 'restored process reused old pid'
-_service_process_snapshot "$restored_pid" "$legacy/bin/mihomo" "$expected" ||
+_service_process_snapshot "$restored_pid" "$legacy_dir/bin/mihomo" "$expected" ||
     fail 'restored process is not the old binary'
 _install_legacy_service_restore mihomo || fail 'second restore failed'
 [ "$legacy_nohup_pid" = "$restored_pid" ] || fail 'second restore started a duplicate'
@@ -97,7 +93,7 @@ wait "$restored_pid" 2>/dev/null || true
 restored_pid=''
 
 # 命令行相同但可执行文件不同：不能仅凭 argv 终止无关进程。
-bash -c 'exec -a "$1" /bin/sleep 30' _ "$legacy/bin/mihomo" &
+(exec -a "${legacy_nohup_command[0]}" "$WORK_DIR/kernel" "${legacy_nohup_command[@]:1}") &
 foreign_pid=$!
 for ((i=0; i<100; i++)); do
     [ "$(_service_process_argv_hex "$foreign_pid" 2>/dev/null || true)" = "$expected" ] && break
@@ -105,7 +101,7 @@ for ((i=0; i<100; i++)); do
 done
 [ "$(_service_process_argv_hex "$foreign_pid")" = "$expected" ] || fail 'foreign process did not start'
 legacy_nohup_active=false
-if _install_legacy_service_prepare "$legacy" mihomo >"$WORK_DIR/foreign.out" 2>&1; then
+if _install_legacy_service_prepare "$legacy_dir" mihomo >"$WORK_DIR/foreign.out" 2>&1; then
     fail 'foreign process was accepted as old nohup process'
 fi
 kill -0 "$foreign_pid" 2>/dev/null || fail 'foreign process was stopped'
@@ -114,15 +110,16 @@ wait "$foreign_pid" 2>/dev/null || true
 foreign_pid=''
 
 # 可执行文件来自旧目录，但参数已被用户改变：不能忽略它继续迁移。
-"$legacy/bin/mihomo" 29 &
+altered_command=("$legacy_dir/bin/mihomo" -d "$legacy_dir/resources" -f "$legacy_dir/resources/alternate.yaml")
+"${altered_command[@]}" &
 altered_pid=$!
-altered=$(_service_process_values_argv_hex "$legacy/bin/mihomo" 29)
+altered=$(_service_process_values_argv_hex "${altered_command[@]}")
 for ((i=0; i<100; i++)); do
     [ "$(_service_process_argv_hex "$altered_pid" 2>/dev/null || true)" = "$altered" ] && break
     sleep 0.01
 done
 [ "$(_service_process_argv_hex "$altered_pid")" = "$altered" ] || fail 'altered process did not start'
-if _install_legacy_service_prepare "$legacy" mihomo >"$WORK_DIR/altered.out" 2>&1; then
+if _install_legacy_service_prepare "$legacy_dir" mihomo >"$WORK_DIR/altered.out" 2>&1; then
     fail 'altered old process was ignored'
 fi
 kill -0 "$altered_pid" 2>/dev/null || fail 'altered old process was stopped'
@@ -131,7 +128,7 @@ kill -0 "$altered_pid" 2>/dev/null || fail 'altered old process was stopped'
 interrupt_legacy="$WORK_DIR/interrupt-old"
 mkdir -p "$interrupt_legacy/bin" "$interrupt_legacy/resources" \
     "$interrupt_legacy/scripts/lib" "$interrupt_legacy/scripts/cmd"
-cp /bin/sleep "$interrupt_legacy/bin/mihomo"
+install -m 0700 "$WORK_DIR/kernel" "$interrupt_legacy/bin/mihomo"
 printf 'CLASHCTL_KERNEL=mihomo\n' >"$interrupt_legacy/.env"
 printf 'CLASH_CONFIG_BASE="${CLASH_RESOURCES_DIR}/config.yaml"\nCLASH_PROFILES_DIR="${CLASH_RESOURCES_DIR}/profiles"\n' \
     >"$interrupt_legacy/scripts/lib/common.sh"
@@ -144,10 +141,6 @@ cat >"$WORK_DIR/interrupt-install.sh" <<'STUB'
 #!/usr/bin/env bash
 set -euo pipefail
 CLASHCTL_INSTALL_RUNNING=1 . "$1"
-_install_legacy_nohup_command() {
-    legacy_nohup_command=("$1/bin/$2" 30)
-    legacy_nohup_log="$1/resources/$2.log"
-}
 _install_legacy_data() {
     [ "${LOCK_PROBE:-0}" != 1 ] || return 1
     printf '%s\n' "$BASHPID" >"$INTERRUPT_MARKER"
@@ -156,9 +149,10 @@ _install_legacy_data() {
 printf '%s\n' "$BASHPID" >"$INTERRUPT_WRAPPER_MARKER"
 main --local --service auto
 STUB
-"$interrupt_legacy/bin/mihomo" 30 &
+_install_legacy_nohup_command "$interrupt_legacy" mihomo
+"${legacy_nohup_command[@]}" &
 interrupt_old_pid=$!
-interrupt_expected=$(_service_process_values_argv_hex "$interrupt_legacy/bin/mihomo" 30)
+interrupt_expected=$(_service_process_values_argv_hex "${legacy_nohup_command[@]}")
 for ((i=0; i<100; i++)); do
     _service_process_snapshot "$interrupt_old_pid" "$interrupt_legacy/bin/mihomo" "$interrupt_expected" && break
     sleep 0.01
@@ -227,7 +221,6 @@ fi
 interrupt_launcher_pid=''
 interrupt_main_pid=''
 [ -d "$interrupt_legacy" ] || fail 'interrupt removed old installation directory'
-legacy_nohup_command=("$interrupt_legacy/bin/mihomo" 30)
 for ((i=0; i<100; i++)); do
     _install_legacy_nohup_find "$interrupt_expected" || fail 'restored old daemon could not be identified'
     [ "$legacy_nohup_found" != true ] || break
