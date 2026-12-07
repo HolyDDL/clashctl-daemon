@@ -881,6 +881,9 @@ _install_initialize() {
         if [ ! -e "$BIN_KERNEL" ] && [ ! -L "$BIN_KERNEL" ]; then
             _install_ui_step '修复缺失的内核文件'
             prepare_zip kernel || return 1
+        elif [ -L "$BIN_KERNEL" ] || [ ! -f "$BIN_KERNEL" ] || [ ! -x "$BIN_KERNEL" ]; then
+            _install_ui_error "内核路径不是可执行的普通文件，请检查后重试：$BIN_KERNEL"
+            return 1
         fi
         _set_env CLASHCTL_UPDATE_BRANCH "$branch" && _set_env GH_PROXY "$proxy" || return 1
         [ "${4:-}" != x ] || _set_env CLASHCTL_DOWNLOAD_TIMEOUT "$5" || return 1

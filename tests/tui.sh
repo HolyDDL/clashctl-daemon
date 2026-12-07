@@ -132,7 +132,15 @@ tunstatus() { return 1; }
                  '_node_curl() { printf \'%s\' \'{"proxies":{"Group":{"type":"Selector",'
                  '"now":"Tokyo","all":["Tokyo","Hong Kong"]}}}\'; }; _tui_pick_node')
     assert 'node:use -- Group Hong Kong' in (home / 'actions').read_text()
+    result = run('_tui_quick() { return 0; }; _node_curl() { echo broken-json; }; '
+                 'if _tui_pick_node 2>/dev/null; then exit 1; fi; printf "%s" "$_TUI_NOTICE"')
+    assert result.stdout == 'Cannot read nodes. Check the controller.'
     (home / 'actions').unlink()
+
+    colored = run('_TUI_COLOR=true; _TUI_COLUMNS=90; _TUI_PAGE=Overview; '
+                  '_tui_build_frame Header 0 15 Subscriptions').stdout.splitlines()
+    assert len(colored) < 15 and all(line.endswith('\x1b[0m') for line in colored if '\x1b' in line)
+    assert '\x1b[0m' not in colored, 'standalone reset takes up a screen row'
 
     # Drive the real UI through a PTY. Verify keyboard navigation, saved ports,
     # start/stop dispatch, normal exit and signal cleanup without host services.

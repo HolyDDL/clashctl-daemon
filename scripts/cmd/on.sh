@@ -69,6 +69,8 @@ set_system_proxy() {
     return 0
 }
 
+_clashon_env_fish() { clashon >&2 && _dump_proxy_env_fish; }
+
 _dump_proxy_env_fish() {
     local v val
     for v in http_proxy HTTP_PROXY https_proxy HTTPS_PROXY all_proxy ALL_PROXY no_proxy NO_PROXY; do

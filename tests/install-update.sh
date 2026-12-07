@@ -355,6 +355,13 @@ TEST_SERVICE_MANAGER=systemd CLASHCTL_HOME="$direct_managed_home" \
 [ -x "$direct_managed_home/bin/mihomo" ] || fail 'missing kernel was not repaired'
 [ ! -e "$direct_managed_home/data/started" ] || fail 'repair retry started a stopped kernel'
 [ ! -e "$direct_managed_home/data/enabled" ] || fail 'repair retry enabled autostart'
+chmod -x "$direct_managed_home/bin/mihomo"
+if TEST_SERVICE_MANAGER=systemd CLASHCTL_HOME="$direct_managed_home" \
+    bash "$REPO_DIR/install.sh" --service auto >"$WORK_DIR/bad-kernel.out" 2>&1; then
+    fail 'reinstall accepted a non-executable kernel'
+fi
+grep -q '可执行的普通文件' "$WORK_DIR/bad-kernel.out" || fail 'invalid kernel was not diagnosed'
+chmod +x "$direct_managed_home/bin/mihomo"
 printf preserved-kernel >"$direct_managed_home/bin/mihomo"
 TEST_LOCAL_YQ=1 TEST_SERVICE_MANAGER=systemd CLASHCTL_HOME="$direct_managed_home" \
     bash "$REPO_DIR/install.sh" --service auto >"$WORK_DIR/repair-yq.out" 2>&1

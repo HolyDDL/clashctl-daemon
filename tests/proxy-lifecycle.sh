@@ -173,7 +173,7 @@ function assert_proxy_cleared
     for name in http_proxy HTTP_PROXY https_proxy HTTPS_PROXY all_proxy ALL_PROXY no_proxy NO_PROXY
         set -q $name; and exit 1
     end
-    test ! -f (__clashctl_state_path); or exit 1
+    test ! -e "$XDG_CACHE_HOME/clashctl/proxy.fish"; or exit 1
 end
 function snapshot_proxy
     env | grep -E '^(http_proxy|HTTP_PROXY|https_proxy|HTTPS_PROXY|all_proxy|ALL_PROXY|no_proxy|NO_PROXY)=' | sort
@@ -182,7 +182,7 @@ function assert_off_unchanged
     set -l kernel_state $argv[1]
     test (string join '|' -- (snapshot_proxy)) = "$prior_proxy"; or exit 1
     test (wc -l <"$CLASHCTL_HOME/calls") = "$prior_calls"; or exit 1
-    cmp -s (__clashctl_state_path) "$CLASHCTL_HOME/proxy-before.fish"; or exit 1
+    test ! -e "$XDG_CACHE_HOME/clashctl/proxy.fish"; or exit 1
     if test "$kernel_state" = running
         test -f "$CLASHCTL_HOME/running"; or exit 1
     else
@@ -235,7 +235,7 @@ for kernel_state in running stopped
     end
     set prior_calls (wc -l <"$CLASHCTL_HOME/calls")
     set prior_proxy (string join '|' -- (snapshot_proxy))
-    cp (__clashctl_state_path) "$CLASHCTL_HOME/proxy-before.fish"
+    test ! -e "$XDG_CACHE_HOME/clashctl/proxy.fish"; or exit 1
     for help_option in -h --help
         clashctl off $help_option >"$CLASHCTL_HOME/off-help"; or exit 1
         grep -q -- '--stop' "$CLASHCTL_HOME/off-help"; or exit 1

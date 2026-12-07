@@ -103,8 +103,9 @@ _tui_line() {
         [ "$_TUI_COLOR" != true ] || printf '\033[2m'
         local _TUI_COLUMNS=$((${_TUI_COLUMNS:-80} - limit))
         _tui_line "  $3"
-        [ "$_TUI_COLOR" != true ] || printf '\033[0m'
     else
+        # Each cached row must be paintable independently of adjacent rows.
+        [ "$_TUI_COLOR" != true ] || printf '\033[0m'
         printf '\n'
     fi
 }
@@ -135,8 +136,9 @@ _tui_rule() {
     local rule
     printf -v rule '%*s' "$((${_TUI_COLUMNS:-80} - 4))" ''
     [ "$_TUI_COLOR" != true ] || printf '\033[2m'
-    printf '  %s\n' "${rule// /─}"
+    printf '  %s' "${rule// /─}"
     [ "$_TUI_COLOR" != true ] || printf '\033[0m'
+    printf '\n'
 }
 
 _tui_header() {
@@ -160,11 +162,9 @@ _tui_header() {
     [ -n "$subscription" ] || subscription=$(_tui_tr 'No active subscription')
     [ "$_TUI_COLOR" != true ] || printf '\033[1;36m'
     _tui_line "  CLASHCTL   /   $(_tui_tr "$1")"
-    [ "$_TUI_COLOR" != true ] || printf '\033[0m'
     _tui_rule
     [ "$_TUI_COLOR" != true ] || { if [ "$state" = running ]; then printf '\033[32m'; else printf '\033[33m'; fi; }
     _tui_line "  $(_tui_tr "$state")  /  $(_tui_tr "$mode")  /  :$port"
-    [ "$_TUI_COLOR" != true ] || printf '\033[0m'
     _tui_line "$(_tui_say '  Service: %s    Login startup: %s    Terminal proxy: %s' "$service_manager" "$(_tui_tr "$startup")" "$(_tui_tr "$terminal_proxy")")"
     _tui_line "$(_tui_say '  Subscription: %s' "$subscription")"
     if _proxy_addresses "$CLASH_CONFIG_RUNTIME" false 2>/dev/null; then
@@ -230,7 +230,6 @@ _tui_build_frame() {
         if [ "$i" -eq "$selected" ]; then
             [ "$_TUI_COLOR" != true ] || printf '\033[1;36m'
             _tui_menu_row "  > $((i + 1))  $label" "${items[i]}"
-            [ "$_TUI_COLOR" != true ] || printf '\033[0m'
         else
             _tui_menu_row "    $((i + 1))  $label" "${items[i]}"
         fi
@@ -245,7 +244,6 @@ _tui_build_frame() {
     _tui_line "$(_tui_tr '  Number keys select immediately.')"
     [ "$_TUI_COLOR" != true ] || printf '\033[2m'
     _tui_line "  ${_TUI_NOTICE:-$(_tui_tr 'Ready')}"
-    [ "$_TUI_COLOR" != true ] || printf '\033[0m'
 }
 
 _tui_menu() {
@@ -322,9 +320,14 @@ _tui_quick() {
     _tui_line "$(_tui_tr 'Working...')"
     "$@" >"$output" 2>&1 || rc=$?
     if [ "$rc" -eq 0 ]; then
-        _TUI_NOTICE=$(_tui_tr 'Done. Proxy changes apply to your shell when you exit.')
+        if [ "$1" = _tui_proxy ]; then
+            _TUI_NOTICE=$(_tui_tr 'Done. Proxy changes apply to your shell when you exit.')
+        else
+            _TUI_NOTICE=$(_tui_tr 'Done.')
+        fi
     else
         printf '\033[H\033[J'
+        _TUI_NOTICE=$(_tui_tr 'Operation failed.')
         cat -- "$output"
         _tui_say 'Operation failed (exit %d). Review the output above.' "$rc"
         _tui_pause
@@ -364,10 +367,12 @@ _tui_choose() {
 }
 
 _tui_pick_subscription() {
-    local values current name _TUI_RAW_ITEMS=true
+    local values current name
     local -a names=() labels=()
-    values=$(_sub_names) || return 1
-    current=$(_sub_current)
+    if ! values=$(_sub_names) || ! current=$(_sub_current); then
+        _TUI_NOTICE=$(_tui_tr 'Cannot read subscription')
+        return 1
+    fi
     while IFS= read -r name; do
         [ -n "$name" ] || continue
         names+=("$name")
@@ -383,24 +388,30 @@ _tui_pick_subscription() {
 }
 
 _tui_pick_node() {
-    local data values group name current _TUI_RAW_ITEMS=true
+    local data values group name current
     local -a names=() labels=()
     _tui_quick clashstart || return 1
-    data=$(_node_curl GET /proxies) || { _TUI_NOTICE=$(_tui_tr 'Cannot read nodes. Check the controller.'); return 1; }
-    values=$(printf '%s' "$data" | "$BIN_YQ" -p=json -r '.proxies | to_entries | .[] | select(.value.type == "Selector") | .key') || return 1
+    # Keep a useful diagnostic if either the request or JSON decoding fails.
+    _TUI_NOTICE=$(_tui_tr 'Cannot read nodes. Check the controller.')
+    data=$(_node_curl GET /proxies) || return 1
+    values=$("$BIN_YQ" -p=json -r '.proxies | to_entries | .[] | select(.value.type == "Selector") | .key' <<<"$data") || return 1
     while IFS= read -r name; do [ -z "$name" ] || names+=("$name"); done <<<"$values"
     [ "${#names[@]}" -gt 0 ] || { _TUI_NOTICE=$(_tui_tr 'No selectable policy groups.'); return 1; }
+    _TUI_NOTICE=''
     if [ "${#names[@]}" -eq 1 ]; then group=${names[0]}
     elif _tui_choose 'List policy groups' "${names[@]}"; then group=${names[_TUI_CHOICE]}
     else return; fi
-    values=$(printf '%s' "$data" | GROUP_NAME="$group" "$BIN_YQ" -p=json -r '.proxies[strenv(GROUP_NAME)].all[]') || return 1
-    current=$(printf '%s' "$data" | GROUP_NAME="$group" "$BIN_YQ" -p=json -r '.proxies[strenv(GROUP_NAME)].now // ""') || return 1
+    _TUI_NOTICE=$(_tui_tr 'Cannot read nodes. Check the controller.')
+    values=$(GROUP_NAME="$group" "$BIN_YQ" -p=json -r '.proxies[strenv(GROUP_NAME)].all[]' <<<"$data") || return 1
+    current=$(GROUP_NAME="$group" "$BIN_YQ" -p=json -r '.proxies[strenv(GROUP_NAME)].now // ""' <<<"$data") || return 1
     names=()
     while IFS= read -r name; do
         [ -n "$name" ] || continue
         names+=("$name")
         if [ "$name" = "$current" ]; then labels+=("● $name"); else labels+=("  $name"); fi
     done <<<"$values"
+    [ "${#names[@]}" -gt 0 ] || { _TUI_NOTICE=$(_tui_tr 'No nodes in this group.'); return 1; }
+    _TUI_NOTICE=''
     if _tui_choose 'Switch node' "${labels[@]}"; then
         _tui_quick clashnode use -- "$group" "${names[_TUI_CHOICE]}"
     fi

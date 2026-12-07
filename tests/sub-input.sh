@@ -18,6 +18,21 @@ _sub_download() {
 _with_profiles_lock() { printf '%s' "$3" >"$CLASHCTL_HOME/saved"; }
 EOF
 
+# Empty fields must keep their columns, including with leading-zero decimal usage.
+(
+    CLASHCTL_HOME="$WORK_DIR/home"
+    . "$REPO_DIR/scripts/cmd/sub.sh"
+    _sub_rows() { printf 'Plan\t\t\tupload=08;download=009;total=1024\n'; }
+    _sub_current() { printf Plan; }
+    _sub_load
+    [ "${_SUB_NAMES[0]}" = Plan ]
+    [ -z "${_SUB_URLS[0]}" ]
+    [ -z "${_SUB_UPDS[0]}" ]
+    [ "${_SUB_TRAFFICS[0]}" = '17B/1.00KB' ]
+    _sub_rows() { return 1; }
+    if _sub_load; then exit 1; fi
+)
+
 TEST_WORK="$WORK_DIR" python3 - <<'PY'
 import errno
 import os

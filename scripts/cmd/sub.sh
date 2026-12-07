@@ -104,10 +104,15 @@ _sub_rows() {
 _sub_load() {
     _SUB_NAMES=() _SUB_URLS=() _SUB_UPDS=() _SUB_UIS=()
     _SUB_TRAFFICS=() _SUB_EXPIRES=()
-    _SUB_CUR=$(_sub_current)
+    _SUB_CUR=$(_sub_current) || return 1
 
-    local name url upd ui tf ex
-    while IFS=$'\t' read -r name url upd ui; do
+    local name url upd ui tf ex rows row
+    rows=$(_sub_rows) || return 1
+    while IFS= read -r row; do
+        # Bash collapses adjacent tabs in IFS. Split the three delimiters explicitly.
+        name=${row%%$'\t'*}; row=${row#*$'\t'}
+        url=${row%%$'\t'*}; row=${row#*$'\t'}
+        upd=${row%%$'\t'*}; ui=${row#*$'\t'}
         [ -z "$name" ] && continue
         _SUB_NAMES+=("$name")
         _SUB_URLS+=("$url")
@@ -116,7 +121,7 @@ _sub_load() {
         IFS=$'\t' read -r tf ex < <(_userinfo_display "$ui")
         _SUB_TRAFFICS+=("$tf")
         _SUB_EXPIRES+=("$ex")
-    done < <(_sub_rows)
+    done <<<"$rows"
 }
 
 # 当前生效订阅的 name
@@ -365,7 +370,7 @@ _sub_hint_fzf() {
 # fzf 可用则用 fzf（列表行内嵌流量/到期，链接在 preview），否则数字菜单回退。
 _sub_pick() {
     local prompt=$1
-    _sub_load
+    _sub_load || { _errorcat '无法读取订阅列表，请检查订阅配置'; return 1; }
 
     [ ${#_SUB_NAMES[@]} -eq 0 ] && {
         _errorcat "当前无可用订阅，请先添加订阅"
@@ -729,20 +734,20 @@ _userinfo_fields() {
         v=${kv#*=}
         [[ $v =~ ^[0-9]+$ ]] || continue
         case $k in
-        upload) upload=$v ;;
-        download) download=$v ;;
+        upload) upload=$((10#$v)) ;;
+        download) download=$((10#$v)) ;;
         total) total=$v ;;
         expire) expire=$v ;;
         esac
     done
-    printf '%s\t%s\t%s' "$((upload + download))" "$total" "$expire"
+    printf '%s\t%s\t%s\n' "$((upload + download))" "$total" "$expire"
 }
 
 # 由 userinfo 原始串生成展示用「流量」「到期」两字段（无信息为 —），以 TAB 分隔
 _userinfo_display() {
     local raw=$1 used total expire traffic exp
     [ -z "$raw" ] && {
-        printf '%s\t%s' '—' '—'
+        printf '%s\t%s\n' '—' '—'
         return
     }
     IFS=$'\t' read -r used total expire < <(_userinfo_fields "$raw")
@@ -758,7 +763,7 @@ _userinfo_display() {
     else
         exp='—'
     fi
-    printf '%s\t%s' "$traffic" "$exp"
+    printf '%s\t%s\n' "$traffic" "$exp"
 }
 
 _sub_list() {
@@ -777,7 +782,7 @@ EOF
         ;;
     esac
 
-    _sub_load
+    _sub_load || { _errorcat '无法读取订阅列表，请检查订阅配置'; return 1; }
 
     [ ${#_SUB_NAMES[@]} -eq 0 ] && {
         _ui_emit_fd 1 info '暂无订阅，使用 clashctl sub add <url> 添加'

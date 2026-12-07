@@ -11,8 +11,11 @@ _tui_tr() {
         'o Enable  f Disable  x Stop  n Nodes  s Subscriptions  a Add') message='o 启用  f 关闭  x 停止内核  n 节点  s 订阅  a 添加' ;;
         'Ready') message='就绪' ;;
         'Working...') message='正在处理…' ;;
+        'Done.') message='已完成。' ;;
+        'Operation failed.') message='操作失败。' ;;
         'Done. Proxy changes apply to your shell when you exit.') message='已完成。终端代理设置会在退出后同步到当前 Shell。' ;;
         'Cannot read nodes. Check the controller.') message='无法读取节点，请检查控制接口。' ;;
+        'No nodes in this group.') message='这个策略组没有节点。' ;;
         'No selectable policy groups.') message='没有可手动选择的策略组。' ;;
         '/: search') message='/: 搜索' ;;
         'Search') message='搜索' ;;
@@ -83,11 +86,8 @@ _tui_tr() {
         'Stop the kernel for all connected clients?') message='停止内核并断开所有客户端连接？' ;;
         'Allow remote clients? Configure authentication and network access first.') message='允许远程客户端访问？请先配置身份验证和网络访问权限。' ;;
         'Enable TUN with sudo? This changes network routing.') message='使用 sudo 启用 TUN？此操作会更改网络路由。' ;;
-        '  Kernel: %s    Mode: %s    Mixed port: %s') message='  内核：%s    模式：%s    混合端口：%s' ;;
         '  Service: %s    Login startup: %s    Terminal proxy: %s') message='  服务：%s    登录自启：%s    终端代理：%s' ;;
         '  Subscription: %s') message='  当前订阅：%s' ;;
-        '  HTTP: %s    SOCKS: %s') message='  HTTP：%s    SOCKS：%s' ;;
-        '  Enlarge the terminal to at least %s rows.') message='  请将终端高度调整到至少 %s 行。' ;;
         '  Up/Down or j/k: move   Enter: select   q/Esc: back') message='  方向键或 j/k：移动   Enter：选择   q/Esc：返回' ;;
         '  Number keys select immediately.') message='  按数字键直接选择。' ;;
         'Press any key to return...') message='按任意键返回……' ;;
@@ -120,7 +120,6 @@ _tui_tr() {
         'rule') message='规则' ;;
         'global') message='全局' ;;
         'direct') message='直连' ;;
-        'Disabled') message='未配置' ;;
         'No active subscription') message='未启用订阅' ;;
         'Cannot read subscription') message='无法读取订阅' ;;
         'Language saved.') message='语言设置已保存。' ;;

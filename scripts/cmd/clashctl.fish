@@ -9,12 +9,18 @@ function __clashctl_run --description 'invoke a clash* bash function with argv'
     bash -c '. "$CLASHCTL_HOME/scripts/cmd/clashctl.sh" && "$1" "${@:2}"' -- $fn $argv[2..-1]
 end
 
-function __clashctl_state_path
-    if set -q XDG_CACHE_HOME
-        echo $XDG_CACHE_HOME/clashctl/proxy.fish
-    else
-        echo $HOME/.cache/clashctl/proxy.fish
+# Import only a successful Bash result and keep proxy credentials private to this call.
+function __clashctl_import_proxy
+    set -l tmp (mktemp)
+    or return 1
+    __clashctl_run $argv >"$tmp"
+    set -l rc $status
+    if test $rc -eq 0
+        source "$tmp"
+        set rc $status
     end
+    rm -f -- "$tmp"
+    return $rc
 end
 
 function clashon --description 'enable terminal proxy, starting the kernel if needed'
@@ -22,21 +28,17 @@ function clashon --description 'enable terminal proxy, starting the kernel if ne
         __clashctl_run clashon $argv
         return $status
     end
+    __clashctl_import_proxy _clashon_env_fish
+end
 
-    set -l state (__clashctl_state_path)
-    mkdir -p -- (dirname -- $state)
-    set -l tmp $state.tmp.$fish_pid
-
-    bash -c '. "$CLASHCTL_HOME/scripts/cmd/clashctl.sh" && clashon "$@" 1>&2 && _dump_proxy_env_fish' -- $argv >$tmp
-    set -l rc $status
-
-    if test $rc -ne 0
-        rm -f -- $tmp
-        return $rc
+function __clashctl_clear_proxy
+    # Remove the credential cache written by older releases on explicit off.
+    set -l cache_dir "$HOME/.cache"
+    if set -q XDG_CACHE_HOME[1]; and test -n "$XDG_CACHE_HOME"
+        set cache_dir "$XDG_CACHE_HOME"
     end
-
-    mv -f -- $tmp $state
-    source $state
+    rm -f -- "$cache_dir/clashctl/proxy.fish"
+    set -e http_proxy https_proxy HTTP_PROXY HTTPS_PROXY all_proxy ALL_PROXY no_proxy NO_PROXY
 end
 
 function clashoff --description 'disable terminal proxy, optionally stopping the kernel'
@@ -48,9 +50,7 @@ function clashoff --description 'disable terminal proxy, optionally stopping the
     end
 
     # 有效的 off 请求始终清理当前终端，即使 --stop 未能停止内核。
-    rm -f -- (__clashctl_state_path)
-    set -e http_proxy https_proxy HTTP_PROXY HTTPS_PROXY \
-        all_proxy ALL_PROXY no_proxy NO_PROXY
+    __clashctl_clear_proxy
     __clashctl_run clashoff $argv
 end
 
@@ -72,21 +72,10 @@ function clashtui --description 'interactive management with terminal proxy sync
     rm -f -- "$result"
     switch "$action"
         case on
-            set -l proxy_file (mktemp)
-            or return 1
-            __clashctl_run _tui_proxy_env_fish >"$proxy_file"
-            set -l proxy_rc $status
-            if test $proxy_rc -eq 0
-                source "$proxy_file"
-                set proxy_rc $status
-            end
-            rm -f -- "$proxy_file"
-            if test $proxy_rc -ne 0
-                return $proxy_rc
-            end
+            __clashctl_import_proxy _tui_proxy_env_fish
+            or return $status
         case off
-            rm -f -- (__clashctl_state_path)
-            set -e http_proxy https_proxy HTTP_PROXY HTTPS_PROXY all_proxy ALL_PROXY no_proxy NO_PROXY
+            __clashctl_clear_proxy
     end
     return $tui_rc
 end
@@ -117,7 +106,7 @@ function clashuninstall --description 'uninstall and clean the invoking shell'
     end
     set -e http_proxy https_proxy HTTP_PROXY HTTPS_PROXY all_proxy ALL_PROXY no_proxy NO_PROXY
     set -e CLASHCTL_HOME CLASHCTL_SRC CLASHCTL_KERNEL INIT_TYPE
-    functions -e $commands __clashctl_run __clashctl_state_path
+    functions -e $commands __clashctl_run __clashctl_import_proxy __clashctl_clear_proxy __clashctl_state_path
     printf '当前终端代理与 clashctl 命令已清理。\n'
     return 0
 end
