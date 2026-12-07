@@ -78,6 +78,32 @@ clashctl on >"$WORK_DIR/result" 2>&1 || { cat "$WORK_DIR/result" >&2; fail 'fres
 cmp -s -- "$WORK_DIR/metadata.before" "$CLASH_PROFILES_META" || fail 'direct startup selected a fake subscription'
 assert_runtime '.mode == "direct" and .mixed-port == 37700 and .tun.enable == false' 'default direct runtime is incomplete'
 assert_runtime '(.proxies | length) == 0 and (.proxy-groups | length) == 0' 'default direct runtime contains fake nodes'
+# 老安装原有的 Mixin 不需要改写；严格 TUN 保留用户排除项，并放行链路本地地址。
+(
+    CLASH_CONFIG_MIXIN="$WORK_DIR/tun-mixin.yaml"
+    CLASH_CONFIG_RUNTIME="$WORK_DIR/tun-runtime.yaml"
+    cp -- "$REPO_DIR/resources/mixin.yaml.example" "$CLASH_CONFIG_MIXIN"
+    "$TEST_YQ" -i '.tun.enable = true' "$CLASH_CONFIG_MIXIN"
+    cp -- "$CLASH_CONFIG_MIXIN" "$WORK_DIR/tun-mixin.before"
+    _merge_config
+    cmp -- "$CLASH_CONFIG_MIXIN" "$WORK_DIR/tun-mixin.before" || fail 'runtime patch changed user mixin'
+    assert_runtime '.tun.strict-route == true and (.tun.route-exclude-address | join(",")) == "fe80::/10"' 'strict TUN lost DHCPv6'
+    "$TEST_YQ" -i '.tun.route-exclude-address = ["10.0.0.0/8"]' "$CLASH_CONFIG_MIXIN"
+    _merge_config
+    assert_runtime '(.tun.route-exclude-address | join(",")) == "10.0.0.0/8,fe80::/10"' 'custom exclusions changed'
+    "$TEST_YQ" -i '.tun.route-exclude-address += ["fe80::/10"]' "$CLASH_CONFIG_MIXIN"
+    _merge_config
+    assert_runtime '(.tun.route-exclude-address | length) == 2' 'duplicate DHCPv6 exclusion'
+    "$TEST_YQ" -i '.tun.strict-route = false | del(.tun.route-exclude-address)' "$CLASH_CONFIG_MIXIN"
+    _merge_config
+    assert_runtime '(.tun | has("route-exclude-address") | not)' 'non-strict TUN received a route exclusion'
+    "$TEST_YQ" -i '.tun.strict-route = true | .tun.enable = false' "$CLASH_CONFIG_MIXIN"
+    _merge_config
+    assert_runtime '(.tun | has("route-exclude-address") | not)' 'disabled TUN received a route exclusion'
+    "$TEST_YQ" -i '.tun.enable = true' "$CLASH_CONFIG_MIXIN"
+    CLASHCTL_KERNEL=clash _merge_config
+    assert_runtime '(.tun | has("route-exclude-address") | not)' 'non-Mihomo kernel received a route exclusion'
+)
 
 # 统一配置入口实际执行编辑、合并和重启，不只验证帮助或命令分发。
 cat >"$WORK_DIR/editor" <<'EOF'

@@ -9,11 +9,6 @@ _download_config() {
     _download_raw_config "$dest" "$url" || return 1
     _normalize_sub_config "$dest" || return 1
 
-    _is_html_response "$dest" && {
-        _errorcat "订阅响应疑似 HTML 页面，请检查订阅链接或 User-Agent"
-        return 1
-    }
-
     _is_native_yaml_config "$dest" && {
         if [ "${CLASHCTL_INSTALL_RUNNING:-}" != 1 ] || [ "${_INSTALL_VERBOSE:-}" = 1 ]; then
             _ui_emit_fd 1 info '检测到原生 Clash/Mihomo 配置'
@@ -29,6 +24,11 @@ _download_config() {
         _normalize_sub_config "$dest" || return
         _valid_config "$dest" && _valid_sub_nodes "$dest"
         return
+    }
+
+    _is_html_response "$dest" && {
+        _errorcat "订阅响应疑似 HTML 页面，请检查订阅链接或 User-Agent"
+        return 1
     }
 
     _ui_emit_fd 1 step '验证订阅配置...'
@@ -78,8 +78,8 @@ _is_html_response() {
 
 _is_native_yaml_config() {
     "$BIN_YQ" -e '
-      ((.proxies // []) | type == "!!seq" and length > 0) or
-      ((.proxy-providers // {}) | type == "!!map" and length > 0)
+      ((.proxies // []) | (type == "!!seq" and length > 0)) or
+      ((.proxy-providers // {}) | (type == "!!map" and length > 0))
     ' "$1" >/dev/null 2>&1
 }
 

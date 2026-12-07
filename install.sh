@@ -874,8 +874,8 @@ _install_initialize() {
     # 完整安装的重装只修复组件和刷新服务定义，不改变启停或自启状态。
     # 显式切换后端时，沿用现有事务恢复机制；显式订阅仍按 --sub 的语义激活。
     if [ "${_INSTALL_EXISTING_COMPLETE:-false}" = true ]; then
-        if ! command -v "$BIN_YQ" >/dev/null 2>&1; then
-            _install_ui_step '修复缺失的 yq'
+        if [ "$BIN_YQ" = _missing_yq ] || ! command -v "$BIN_YQ" >/dev/null 2>&1; then
+            _install_ui_step '修复缺失或不兼容的 yq'
             prepare_zip yq || return 1
         fi
         if [ ! -e "$BIN_KERNEL" ] && [ ! -L "$BIN_KERNEL" ]; then
