@@ -16,7 +16,7 @@ cat >"$WORK_DIR/bin/systemctl" <<'STUB'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >>"$UNINSTALL_CALLS"
 case $1 in
-is-active) [ -f "$UNINSTALL_ACTIVE" ] ;;
+is-active) if [ -f "$UNINSTALL_ACTIVE" ]; then echo active; else echo inactive; exit 3; fi ;;
 stop) [ "${FAIL_STOP:-0}" = 0 ] && rm -f "$UNINSTALL_ACTIVE" ;;
 show)
     case "$*" in
@@ -166,6 +166,7 @@ detect_service_manager() { service_manager=nohup; }
 _service_target() { return 1; }
 _service_privileged_marker_exists() { [ -f "$UNINSTALL_ACTIVE" ]; }
 service_is_active() { _service_privileged_marker_exists; }
+service_state() { if service_is_active; then echo running; else echo stopped; fi; }
 service_stop() { return 0; }
 service_sudo_stop() {
     printf 'privileged-stop\n' >>"$UNINSTALL_CALLS"

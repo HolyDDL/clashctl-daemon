@@ -109,52 +109,61 @@ _service_process_record_create() {
     fi
 }
 
-_service_process_lock_owner_is_alive() {
-    local lock=$1 owner_pid owner_starttime current_starttime
-    [ -f "$lock/owner" ] && [ ! -L "$lock/owner" ] || return 1
-    read -r owner_pid owner_starttime <"$lock/owner" || return 1
-    case $owner_pid in '' | *[!0-9]*) return 1 ;; esac
-    case $owner_starttime in '' | *[!0-9]*) return 1 ;; esac
-    current_starttime=$(_service_process_starttime "$owner_pid") || return 1
-    [ "$current_starttime" = "$owner_starttime" ]
+_service_process_lock_owner_is_dead() {
+    local owner=$1 pid starttime current
+    [ -f "$owner" ] && [ ! -L "$owner" ] || return 1
+    read -r pid starttime <"$owner" || return 1
+    case $pid in '' | *[!0-9]*) return 1 ;; esac
+    case $starttime in '' | *[!0-9]*) return 1 ;; esac
+    [ -d "/proc/$pid" ] || return 0
+    current=$(_service_process_starttime "$pid") || return 1
+    [ "$current" != "$starttime" ]
 }
 
 _service_process_lock_acquire() {
-    local record=$1 lock attempt=0 owner_starttime
-    lock="${record}.lock"
-    while [ "$attempt" -lt 200 ]; do
-        if mkdir -m 0700 -- "$lock" 2>/dev/null; then
-            owner_starttime=$(_service_process_starttime "$BASHPID") || {
-                rmdir -- "$lock" 2>/dev/null || true
-                return 1
-            }
-            if ! printf '%s %s\n' "$BASHPID" "$owner_starttime" >"$lock/owner"; then
-                command rm -f -- "$lock/owner"
-                rmdir -- "$lock" 2>/dev/null || true
-                return 1
-            fi
+    local lock="${1}.lock" owner_pid=$BASHPID starttime pending owner marker attempt
+    # Expand BASHPID in the holder, before entering the command substitution.
+    starttime=$(_service_process_starttime "$owner_pid") || return 1
+    pending=$(mktemp -d -- "${lock}.new.XXXXXX") || return 1
+    marker="owner.$owner_pid.$starttime.${pending##*.}"
+    if ! printf '%s %s\n' "$owner_pid" "$starttime" >"$pending/$marker"; then
+        command rm -rf -- "$pending"
+        return 1
+    fi
+
+    for ((attempt=0; attempt<200; attempt++)); do
+        # rename publishes the directory and its owner together. An occupied
+        # (nonempty) directory cannot be replaced, even by another waiter.
+        if command mv -T -- "$pending" "$lock" 2>/dev/null; then
             _SERVICE_PROCESS_LOCK_PATH=$lock
+            _SERVICE_PROCESS_LOCK_OWNER="$lock/$marker"
             return 0
         fi
-        [ -d "$lock" ] && [ ! -L "$lock" ] || return 1
-        if [ "$attempt" -ge 5 ] && ! _service_process_lock_owner_is_alive "$lock"; then
-            command rm -f -- "$lock/owner" 2>/dev/null || return 1
-            rmdir -- "$lock" 2>/dev/null || return 1
-            attempt=$((attempt + 1))
-            continue
-        fi
-        attempt=$((attempt + 1))
+        [ -d "$lock" ] && [ ! -L "$lock" ] || {
+            [ ! -e "$lock" ] && [ ! -L "$lock" ] && continue
+            break
+        }
+        # The fixed owner filename is from older installations. New holders
+        # publish unique filenames so stale cleanup cannot remove a successor.
+        for owner in "$lock/owner" "$lock"/owner.*; do
+            if _service_process_lock_owner_is_dead "$owner"; then
+                command rm -f -- "$owner"
+            fi
+        done
         sleep 0.01
     done
+    command rm -rf -- "$pending"
     return 1
 }
 
 _service_process_lock_release() {
-    local lock=$1
-    [ -n "$lock" ] || return 1
-    command rm -f -- "$lock/owner" || return 1
-    rmdir -- "$lock" || return 1
-    [ "${_SERVICE_PROCESS_LOCK_PATH:-}" != "$lock" ] || unset _SERVICE_PROCESS_LOCK_PATH
+    local lock=$1 owner=${_SERVICE_PROCESS_LOCK_OWNER:-}
+    [ -n "$lock" ] && [ "$lock" = "${_SERVICE_PROCESS_LOCK_PATH:-}" ] || return 1
+    case $owner in "$lock/owner.$BASHPID."*) ;; *) return 1 ;; esac
+    command rm -- "$owner" || return 1
+    # A waiter may already have atomically replaced the now-empty directory.
+    rmdir -- "$lock" 2>/dev/null || true
+    unset _SERVICE_PROCESS_LOCK_PATH _SERVICE_PROCESS_LOCK_OWNER
 }
 
 _service_process_record_load() {

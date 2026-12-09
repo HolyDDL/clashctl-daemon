@@ -309,7 +309,7 @@ _sub_filename() {
     safe=$(printf '%s' "$name" | tr -c 'A-Za-z0-9._-' '_')
     [ -z "$safe" ] && safe=sub
     path="${CLASH_PROFILES_DIR}/${safe}.yaml"
-    while [ -e "$path" ]; do
+    while [ -e "$path" ] || [ -L "$path" ]; do
         n=$((n + 1))
         path="${CLASH_PROFILES_DIR}/${safe}-${n}.yaml"
     done
@@ -616,6 +616,41 @@ ${_SUB_DL_DEBUG_HINT:-转换日志：$BIN_SUBCONVERTER_LOG}"
     return "$rc"
 }
 
+# Called under the profiles lock. Publish the metadata only after the file is
+# in place. Keep the previous inode until both renames have succeeded.
+_sub_store_profile() (
+    local download=$1 path=$2 expression=$3 stage meta='' publishing=false
+    stage=$(mktemp -d -- "${path%/*}/.commit.XXXXXX") || return 1
+    trap '
+        trap "" INT TERM HUP
+        if [ "$publishing" = true ] && [ ! -e "$stage/new" ] && [ -e "$meta" ]; then
+            if [ -e "$stage/previous" ]; then
+                command mv -fT -- "$stage/previous" "$path" || {
+                    _errorcat "订阅文件恢复失败，备份位于 $stage/previous"
+                    exit 1
+                }
+            else
+                command rm -f -- "$path"
+            fi
+        fi
+        command rm -rf -- "$stage"
+        [ -z "$meta" ] || command rm -f -- "$meta"
+    ' EXIT
+    trap 'exit 129' HUP
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
+    meta=$(mktemp -- "${CLASH_PROFILES_META}.new.XXXXXX") || return 1
+    "$BIN_YQ" -e "$expression" "$CLASH_PROFILES_META" >"$meta" || return 1
+    command mv -T -- "$download" "$stage/new" || return 1
+    if [ -e "$path" ] || [ -L "$path" ]; then
+        [ -f "$path" ] && [ ! -L "$path" ] || return 1
+        ln -- "$path" "$stage/previous" 2>/dev/null || cp -p -- "$path" "$stage/previous" || return 1
+    fi
+    publishing=true
+    command mv -fT -- "$stage/new" "$path" || return 1
+    command mv -fT -- "$meta" "$CLASH_PROFILES_META"
+)
+
 # 临界区：确定唯一名称/路径、落盘、写入元数据（可选立即启用）
 _sub_add_locked() {
     local name=$1 url=$2 use_after_add=$3 dl_file=$4 userinfo=$5 filename=$6
@@ -640,24 +675,23 @@ _sub_add_locked() {
         return 1
     }
 
-    /bin/mkdir -p "$CLASH_PROFILES_DIR"
-    local profile_path
-    profile_path=$(_sub_filename "$name")
-    /bin/mv "$dl_file" "$profile_path"
-
-    local now
-    now=$(date +"%Y-%m-%d %H:%M:%S")
-    PROFILE_NAME=$name PROFILE_PATH=$profile_path PROFILE_URL=$url PROFILE_UPDATED=$now PROFILE_USERINFO=$userinfo \
-        "$BIN_YQ" -i '
+    /bin/mkdir -p -- "$CLASH_PROFILES_DIR" || return 1
+    local profile_path now generation
+    profile_path=$(_sub_filename "$name") || return 1
+    now=$(date +"%Y-%m-%d %H:%M:%S") || return 1
+    generation=$(_get_random_val) || return 1
+    PROFILE_NAME=$name PROFILE_PATH=$profile_path PROFILE_URL=$url PROFILE_UPDATED=$now \
+        PROFILE_USERINFO=$userinfo PROFILE_GENERATION=$generation _sub_store_profile "$dl_file" "$profile_path" '
             .profiles = (.profiles // []) +
             [{
               "name": strenv(PROFILE_NAME),
               "path": strenv(PROFILE_PATH),
               "url": strenv(PROFILE_URL),
+              "generation": strenv(PROFILE_GENERATION),
               "updated": strenv(PROFILE_UPDATED),
               "userinfo": strenv(PROFILE_USERINFO)
             }]
-        ' "$CLASH_PROFILES_META"
+        ' || return 1
 
     _logging_sub "➕ 已添加订阅：[$name]"
     _okcat '🎉' "订阅已添加：[$name]"
@@ -1047,9 +1081,10 @@ _sub_update_one() {
         return 1
     }
 
-    local url path
-    url=$(_sub_get "$name" url)
-    path=$(_sub_get "$name" path)
+    local url path generation
+    generation=$(_sub_get "$name" generation) || return 1
+    url=$(_sub_get "$name" url) && [ -n "$url" ] || return 1
+    path=$(_sub_get "$name" path) && [ -n "$path" ] || return 1
     _ui_emit_fd 1 step "更新订阅：[$name] $url"
 
     _sub_download "$url" "$strategy" || {
@@ -1060,33 +1095,32 @@ ${_SUB_DL_DEBUG_HINT:-转换日志：$BIN_SUBCONVERTER_LOG}"
     }
 
     local dl_file=$_SUB_DL_FILE rc=0
-    _with_profiles_lock _sub_update_locked "$name" "$url" "$path" "$dl_file" "$FETCH_USERINFO" || rc=$?
+    _with_profiles_lock _sub_update_locked "$name" "$url" "$path" "$dl_file" "$FETCH_USERINFO" "$generation" || rc=$?
     [ "$rc" -eq 0 ] || /usr/bin/rm -f -- "$dl_file"
     return "$rc"
 }
 
 _sub_update_locked() {
-    local name=$1 url=$2 path=$3 dl_file=$4 userinfo=$5
-
-    # 下载期间该订阅可能已被并发删除，锁内复检
-    _sub_has "$name" || {
-        /usr/bin/rm -f "$dl_file"
-        _errorcat "订阅不存在（可能已被删除）：$name"
+    local name=$1 url=$2 path=$3 dl_file=$4 userinfo=$5 generation=$6 now
+    # Older records have no generation. Every newly added subscription gets
+    # one, even when the name, URL and path of a deleted profile are reused.
+    PROFILE_NAME=$name PROFILE_URL=$url PROFILE_PATH=$path PROFILE_GENERATION=$generation \
+        "$BIN_YQ" -e '.profiles[] | select(.name == strenv(PROFILE_NAME)
+            and .url == strenv(PROFILE_URL) and .path == strenv(PROFILE_PATH)
+            and (.generation // "") == strenv(PROFILE_GENERATION)) | .name' \
+        "$CLASH_PROFILES_META" >/dev/null || {
+        _errorcat "订阅已删除或变更，已取消本次更新：$name"
         return 1
     }
 
+    now=$(date +"%Y-%m-%d %H:%M:%S") || return 1
+    PROFILE_NAME=$name PROFILE_UPDATED=$now PROFILE_USERINFO=$userinfo \
+        _sub_store_profile "$dl_file" "$path" '
+            (.profiles[] | select(.name == strenv(PROFILE_NAME))) |=
+            (.updated = strenv(PROFILE_UPDATED) |
+             with(select(strenv(PROFILE_USERINFO) != ""); .userinfo = strenv(PROFILE_USERINFO)))
+        ' || return 1
     _logging_sub "✅ 订阅更新成功：[$name] $url"
-    /bin/mv -f "$dl_file" "$path"
-
-    local now
-    now=$(date +"%Y-%m-%d %H:%M:%S")
-    PROFILE_NAME=$name PROFILE_UPDATED=$now "$BIN_YQ" -i \
-        '(.profiles[] | select(.name == strenv(PROFILE_NAME)) | .updated) = strenv(PROFILE_UPDATED)' \
-        "$CLASH_PROFILES_META"
-    # 仅在本次抓到流量信息时更新，避免转换路径的空值覆盖既有数据
-    [ -n "$userinfo" ] && PROFILE_NAME=$name PROFILE_USERINFO=$userinfo "$BIN_YQ" -i \
-        '(.profiles[] | select(.name == strenv(PROFILE_NAME)) | .userinfo) = strenv(PROFILE_USERINFO)' \
-        "$CLASH_PROFILES_META"
 
     [ "$(_sub_current)" = "$name" ] && {
         _sub_use_locked "$name"

@@ -32,8 +32,6 @@ CLASH_PROFILES_LOCK="$CLASH_PROFILES_LOCK" bash -c '
 
 # shellcheck source=../scripts/cmd/sub.sh
 . "$REPO_DIR/scripts/cmd/sub.sh"
-# shellcheck source=../scripts/lib/convert.sh
-. "$REPO_DIR/scripts/lib/convert.sh"
 # shellcheck source=../scripts/lib/service.sh
 . "$REPO_DIR/scripts/lib/service.sh"
 
@@ -52,18 +50,12 @@ EOF
 chmod 0700 -- "$WORK_DIR/daemon"
 export DAEMON_TEST_DIR=$WORK_DIR DAEMON_NAME
 BIN_KERNEL="$WORK_DIR/daemon"
-BIN_SUBCONVERTER="$WORK_DIR/daemon"
-BIN_SUBCONVERTER_CONFIG="$WORK_DIR/pref.yml"
-BIN_SUBCONVERTER_LOG="$WORK_DIR/converter.log"
-BIN_YQ=fixture_yq
 CLASH_RESOURCES_DIR="$WORK_DIR/resources"
 CLASH_CONFIG_RUNTIME="$WORK_DIR/runtime.yaml"
 service_pid_path="$WORK_DIR/kernel-record"
 service_log_path="$WORK_DIR/kernel.log"
 
-# 只替换端口探测和 PID 记录；后台启动与两种锁使用真实实现。
-fixture_yq() { printf '25500\n'; }
-_detect_subconverter_port() { BIN_SUBCONVERTER_PORT=25500; }
+# 只替换 PID 记录；后台启动与两种锁使用真实实现。
 _service_process_record_pid() { return 1; }
 _service_process_record_create() { return 0; }
 wait_ready() {
@@ -73,16 +65,6 @@ wait_ready() {
         sleep 0.01
     done
     return 1
-}
-# shellcheck disable=SC2317  # _start_convert 间接调用此探活替身。
-curl() {
-    # 启动后的首次探活仍未就绪；后续成功时必须返回 0。
-    [ -n "${BIN_SUBCONVERTER_PID:-}" ] || return 1
-    if [ ! -e "$WORK_DIR/delayed-health-check" ]; then
-        touch "$WORK_DIR/delayed-health-check"
-        return 1
-    fi
-    wait_ready
 }
 assert_daemon_releases_locks() {
     local start_fn=$1 pid operation_dir operation_owner
@@ -104,9 +86,6 @@ assert_daemon_releases_locks() {
 }
 DAEMON_NAME=kernel
 assert_daemon_releases_locks _service_nohup_start_locked
-DAEMON_NAME=converter
-assert_daemon_releases_locks _start_convert
-unset -f curl
 
 # 下载走真实 _sub_download；网络与元数据提交用替身，取锁使用真实 mkdir。
 mkdir -p -- "$CLASH_RESOURCES_DIR"

@@ -20,6 +20,7 @@ systemctl() {
 service_enable() { touch "$WORK_DIR/enabled"; }
 service_disable() { rm -f "$WORK_DIR/enabled"; }
 service_is_active() { [ -f "$WORK_DIR/active" ]; }
+service_state() { if service_is_active; then echo running; else echo stopped; fi; }
 service_stop() { rm -f "$WORK_DIR/active"; }
 _service_unregister() { :; }
 
@@ -62,5 +63,17 @@ uninstall_service || fail 'service uninstall failed'
     rc=0
     service_sudo_start || rc=$?
     [ "$rc" = 7 ] || fail 'root start did not preserve failure status'
+)
+# A broken manager query before or after stop must not confirm termination.
+(
+    service_state() { return 1; }
+    service_stop() { fail 'unknown initial state triggered stop'; }
+    if service_stop_checked; then fail 'unreachable manager reported stopped'; fi
+)
+(
+    service_state() { [ -f "$WORK_DIR/active" ] && printf 'running\n'; }
+    touch "$WORK_DIR/active"
+    if service_stop_checked; then fail 'failed post-stop query reported stopped'; fi
+    [ ! -e "$WORK_DIR/active" ] || fail 'stop was not attempted'
 )
 printf 'service-basic: ok\n'

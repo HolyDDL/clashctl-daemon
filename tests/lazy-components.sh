@@ -8,7 +8,13 @@ fail() { printf 'FAIL: %s\n' "$*" >&2; exit 1; }
 command -v zsh >/dev/null || fail 'zsh is required'
 export COMPONENT_FIXTURES="$WORK_DIR/fixtures" COMPONENT_DOWNLOADS="$WORK_DIR/downloads"
 mkdir -p "$COMPONENT_FIXTURES/subconverter" "$WORK_DIR/bin"
-printf '#!/bin/sh\nexit 0\n' >"$COMPONENT_FIXTURES/subconverter/subconverter"
+cat >"$COMPONENT_FIXTURES/subconverter/subconverter" <<'STUB'
+#!/bin/sh
+[ "$1 $2 $3 $4" = '-g --artifact clashctl -f' ] || exit 1
+cd "${5%/*}" || exit 1
+grep -Fxq 'url=subscription.txt' generate.ini || exit 1
+cp subscription.txt result.yaml
+STUB
 chmod 0755 "$COMPONENT_FIXTURES/subconverter/subconverter"
 printf 'server:\n  port: 25500\n' >"$COMPONENT_FIXTURES/subconverter/pref.example.yml"
 tar -czf "$COMPONENT_FIXTURES/converter.tar.gz" -C "$COMPONENT_FIXTURES" subconverter
@@ -38,7 +44,6 @@ case "$url" in
     printf '%s\n' "$name" >>"$COMPONENT_DOWNLOADS"
     cp "$COMPONENT_FIXTURES/$file" "$destination"
     ;;
-http://localhost:25500/version) printf fixture ;;
 https://api64.ipify.org) printf 127.0.0.1 ;;
 *) printf 'unexpected URL: %s\n' "$url" >&2; exit 99 ;;
 esac
@@ -50,8 +55,11 @@ clashctl ui || exit 1
 clashctl ui || exit 1
 [ -f "$CLASH_RESOURCES_DIR/dist/index.html" ] || exit 1
 [ "$(grep -c '^ui$' "$COMPONENT_DOWNLOADS")" = 1 ] || exit 1
-_start_convert || exit 1
-_start_convert || exit 1
+printf 'fixture subscription\n' >"$CLASH_RESOURCES_DIR/input"
+for iteration in 1 2; do
+    _download_convert_config "$CLASH_RESOURCES_DIR/input" https://fixture.invalid || exit 1
+    grep -qx 'fixture subscription' "$CLASH_RESOURCES_DIR/input" || exit 1
+done
 [ -x "$BIN_SUBCONVERTER" ] && [ -f "$BIN_SUBCONVERTER_CONFIG" ] || exit 1
 [ "$(grep -c '^subconverter$' "$COMPONENT_DOWNLOADS")" = 1 ] || exit 1
 # 下载失败应阻止后续使用，保留原来的错误返回值。
@@ -60,7 +68,7 @@ rm "$CLASHCTL_HOME/service-queried"
 export FAIL_DOWNLOAD=1
 if clashctl ui; then exit 1; fi
 [ ! -e "$CLASHCTL_HOME/service-queried" ] || exit 1
-if _start_convert; then exit 1; fi
+if _download_convert_config "$CLASH_RESOURCES_DIR/input" https://fixture.invalid; then exit 1; fi
 PROBE
 for shell in bash zsh; do
     home_dir="$WORK_DIR/$shell"

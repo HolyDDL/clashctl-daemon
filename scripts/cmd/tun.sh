@@ -16,11 +16,15 @@ clashtun() {
     fi
     [ "$#" -le 1 ] || { _ui_error '用法: clashctl tun [on|off]'; return 1; }
     case "${1:-}" in
-    on)
-        tunon
-        ;;
-    off)
-        tunoff
+    on|off)
+        (
+            trap 'operation_lock_release' EXIT
+            trap 'exit 129' HUP
+            trap 'exit 130' INT
+            trap 'exit 143' TERM
+            operation_lock_acquire || exit 1
+            "tun$1"
+        )
         ;;
     '')
         tunstatus
@@ -52,27 +56,76 @@ tunoff() {
     tunstatus >/dev/null && _failcat "Tun 模式关闭失败"
 }
 
-tunon() {
-    tunstatus 2>/dev/null && return 0
+_tun_restore() {
+    local backup=$1 previous_state=$2 attempted_start=$3
+    local stopped=true
+    if [ "$attempted_start" = true ]; then
+        service_stop_checked || stopped=false
+    fi
+    cp -p -- "$backup/mixin" "$CLASH_CONFIG_MIXIN" || return 1
+    if [ -f "$backup/runtime" ]; then
+        cp -p -- "$backup/runtime" "$CLASH_CONFIG_RUNTIME" || return 1
+    else
+        command rm -f -- "$CLASH_CONFIG_RUNTIME" || return 1
+    fi
+    [ "$stopped" = true ] || return 1
+    if [ "$previous_state" = running ]; then
+        local state
+        state=$(service_state) || return 1
+        case $state in
+        running) ;;
+        stopped|failed) _kernel_start && service_is_active || return 1 ;;
+        *) return 1 ;;
+        esac
+    fi
+    return 0
+}
+
+tunon() (
+    tunstatus >/dev/null 2>&1 && return 0
     _tun_check_device_available || return 1
-    service_stop >&/dev/null || return 1
+    local previous_state backup restore=false attempted_start=false
+    previous_state=$(service_state) || { _ui_error '无法查询切换前的服务状态'; return 1; }
+    case $previous_state in
+    running|stopped|failed) ;;
+    *) _ui_error '请等待服务状态稳定后再开启 TUN'; return 1 ;;
+    esac
+
+    backup=$(mktemp -d -- "$CLASH_DATA_DIR/.tun.XXXXXX") || return 1
+    trap '
+        trap "" HUP INT TERM
+        if [ "$restore" = true ] && ! _tun_restore "$backup" "$previous_state" "$attempted_start"; then
+            _ui_error "TUN 切换失败，未能完整恢复，配置备份位于 $backup"
+            exit 1
+        fi
+        command rm -rf -- "$backup"
+    ' EXIT
+    trap 'exit 129' HUP
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
+    cp -p -- "$CLASH_CONFIG_MIXIN" "$backup/mixin" || return 1
+    if [ -e "$CLASH_CONFIG_RUNTIME" ]; then
+        cp -p -- "$CLASH_CONFIG_RUNTIME" "$backup/runtime" || return 1
+    fi
+    restore=true
+    service_stop_checked || return 1
     "$BIN_YQ" -i '.tun.enable = true' "$CLASH_CONFIG_MIXIN" || return 1
     _merge_config || return 1
-    _kernel_start privileged || _errorcat 'Tun 模式开启失败' || return
+    attempted_start=true
+    _kernel_start privileged || { _ui_error 'Tun 模式开启失败'; return 1; }
     sleep 1
-    tunstatus >&/dev/null || {
-        [ "$CLASHCTL_KERNEL" = 'mihomo' ] && {
-            "$BIN_YQ" -i '.tun.auto-redirect = false' "$CLASH_CONFIG_MIXIN" || return 1
-            _merge_config || return 1
-            service_sudo_stop || return 1
-            _kernel_start privileged || return 1
-            sleep 1
-            tunstatus >&/dev/null || _errorcat 'Tun 模式开启失败, 请检查代理内核日志' || return
-            _okcat "Tun 模式已开启" && return 0
-        }
-    }
+    if ! tunstatus >/dev/null 2>&1; then
+        [ "$CLASHCTL_KERNEL" = mihomo ] || { _ui_error '未检测到活动 TUN 网卡'; return 1; }
+        service_stop_checked || return 1
+        "$BIN_YQ" -i '.tun.auto-redirect = false' "$CLASH_CONFIG_MIXIN" || return 1
+        _merge_config || return 1
+        _kernel_start privileged || return 1
+        sleep 1
+        tunstatus >/dev/null 2>&1 || { _ui_error 'Tun 模式开启失败，请检查代理内核日志'; return 1; }
+    fi
+    restore=false
     _okcat "Tun 模式已开启"
-}
+)
 
 tun_help() {
     cat <<'EOF'

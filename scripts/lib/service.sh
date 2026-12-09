@@ -901,14 +901,18 @@ install_service() (
 
 # stop 与卸载共用，停止用户进程后再处理本用户的特权进程。
 service_stop_checked() {
-    if service_is_active; then
-        service_stop || true
-        if service_is_active && _service_privileged_marker_exists; then
-            service_sudo_stop || { _ui_error '特权内核未能停止，请先执行 clashctl stop 后重试'; return 1; }
-        fi
-        service_is_active && { _ui_error '服务未能停止'; return 1; }
+    local state
+    state=$(service_state) || { _ui_error '无法查询服务状态，无法确认内核已停止'; return 1; }
+    case $state in stopped|failed) return 0 ;; esac
+    service_stop || true
+    if _service_privileged_marker_exists; then
+        service_sudo_stop || { _ui_error '特权内核未能停止，请先执行 clashctl stop 后重试'; return 1; }
     fi
-    return 0
+    state=$(service_state) || { _ui_error '停止后无法确认服务状态'; return 1; }
+    case $state in
+    stopped|failed) return 0 ;;
+    *) _ui_error "服务未能停止：$state"; return 1 ;;
+    esac
 }
 
 uninstall_service() {

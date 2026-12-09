@@ -77,7 +77,8 @@ elif kind == "yq":
         print("true")
     elif "-n" in args:
         print(json.dumps({"name": os.environ["NODE"]}))
-    elif "-i" in args and "PROFILE_PATH" in os.environ:
+    elif "-e" in args and "PROFILE_PATH" in os.environ:
+        print("{}")
         pathlib.Path(os.environ["CLASHCTL_HOME"], "data", "added").write_text(os.environ["PROFILE_NAME"] + "\n" + os.environ["PROFILE_URL"] + "\n")
     else:
         expression = args[-1]

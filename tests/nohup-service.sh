@@ -204,6 +204,24 @@ test_privileged_record_is_root_owned_and_authoritative() {
     [ ! -e "$record" ] || fail 'privileged helper retained its root-side process record'
 }
 
+test_live_process_lock() (
+    local record="$WORK_DIR/live-record"
+    # Separate the holder's birth time from all command substitutions.
+    sleep 0.1
+    _service_process_lock_acquire "$record" || fail 'cannot acquire live lock'
+    if _service_process_lock_owner_is_dead "$_SERVICE_PROCESS_LOCK_OWNER"; then fail 'live holder considered dead'; fi
+    (
+        _service_process_lock_acquire "$record" || exit 1
+        touch "$WORK_DIR/second-holder"
+        _service_process_lock_release "$record.lock"
+    ) &
+    local waiter=$!
+    sleep 0.25
+    [ ! -e "$WORK_DIR/second-holder" ] || fail 'waiter entered occupied lock'
+    _service_process_lock_release "$record.lock"
+    wait "$waiter" || fail 'waiter could not acquire released lock'
+)
+
 test_stale_process_lock_is_recovered() {
     local record="$WORK_DIR/stale-record" lock acquired
     lock="${record}.lock"
@@ -221,5 +239,6 @@ test_pid_identity_is_rechecked_before_term
 test_pid_identity_is_rechecked_before_kill
 test_privileged_record_is_root_owned_and_authoritative
 test_stale_process_lock_is_recovered
+test_live_process_lock
 
 printf 'nohup-service: ok\n'

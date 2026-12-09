@@ -9,6 +9,7 @@ for shell in bash zsh fish; do command -v "$shell" >/dev/null || fail "$shell is
 
 cat >"$WORK_DIR/services.sh" <<'STUB'
 service_is_active() { [ -f "$CLASHCTL_HOME/running" ]; }
+service_state() { if service_is_active; then echo running; else echo stopped; fi; }
 _require_base_config() { [ -f "$CLASHCTL_HOME/base-ready" ]; }
 _merge_config() { printf 'merge\n' >>"$CLASHCTL_HOME/calls"; }
 _detect_proxy_port() { :; }

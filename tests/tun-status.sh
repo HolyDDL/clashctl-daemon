@@ -88,4 +88,42 @@ for shell in bash zsh fish; do
     esac
     "$shell" "${args[@]}" "$probe" >/dev/null || fail "$shell status entry failed"
 done
+# Exercise rollback on the public entry point, keeping all service changes in the fixture.
+(
+    _tun_check_device_available() { :; }
+    tunstatus() { [ -f "$WORK_DIR/tun-active" ]; }
+    service_state() { if [ -e "$WORK_DIR/kernel-up" ]; then echo running; else echo stopped; fi; }
+    service_is_active() { [ -e "$WORK_DIR/kernel-up" ]; }
+    _service_privileged_marker_exists() { return 1; }
+    service_stop() { rm -f -- "$WORK_DIR/kernel-up" "$WORK_DIR/tun-active"; }
+    _merge_config() { cp -- "$CLASH_CONFIG_MIXIN" "$CLASH_CONFIG_RUNTIME"; }
+    _kernel_start() {
+        if [ "${1:-}" = privileged ]; then
+            [ "$scenario" != denied ] || return 1
+            if [ "$scenario" = fallback ] && "$BIN_YQ" -e '.tun.auto-redirect == false' "$CLASH_CONFIG_MIXIN" >/dev/null; then
+                touch "$WORK_DIR/tun-active"
+            fi
+        fi
+        touch "$WORK_DIR/kernel-up"
+    }
+    sleep() { :; }
+    printf 'tun: {enable: false, auto-redirect: true}\n' >"$WORK_DIR/original-mixin"
+    printf 'mode: direct\ntun: {enable: false}\n' >"$WORK_DIR/original-runtime"
+    for scenario in denied inactive fallback; do
+        for initial in stopped running; do
+            service_stop
+            [ "$initial" != running ] || touch "$WORK_DIR/kernel-up"
+            cp "$WORK_DIR/original-mixin" "$CLASH_CONFIG_MIXIN"
+            cp "$WORK_DIR/original-runtime" "$CLASH_CONFIG_RUNTIME"
+            if clashctl tun on; then
+                [ "$scenario" = fallback ] && tunstatus || fail 'unconfirmed TUN activation'
+            else
+                [ "$scenario" != fallback ] || fail 'Mihomo fallback failed'
+                cmp "$WORK_DIR/original-mixin" "$CLASH_CONFIG_MIXIN"
+                cmp "$WORK_DIR/original-runtime" "$CLASH_CONFIG_RUNTIME"
+                [ "$(service_state)" = "$initial" ] || fail 'TUN failure changed kernel state'
+            fi
+        done
+    done
+)
 printf 'tun-status: ok\n'

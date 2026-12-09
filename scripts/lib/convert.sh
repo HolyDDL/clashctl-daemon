@@ -19,7 +19,7 @@ _download_config() {
             return 1
         }
         _ui_warn "原生配置验证失败：尝试订阅转换..."
-        cat "$dest" >"${dest}.raw"
+        cp -p -- "$dest" "${dest}.raw" || return 1
         _download_convert_config "$dest" "$url" || return
         _normalize_sub_config "$dest" || return
         _valid_config "$dest" && _valid_sub_nodes "$dest"
@@ -39,7 +39,7 @@ _download_config() {
         return 1
     }
     _ui_warn "验证失败：尝试订阅转换..."
-    cat "$dest" >"${dest}.raw"
+    cp -p -- "$dest" "${dest}.raw" || return 1
     _download_convert_config "$dest" "$url" || return
     _normalize_sub_config "$dest" || return
     _valid_config "$dest" && _valid_sub_nodes "$dest"
@@ -111,7 +111,6 @@ _download_raw_config() {
         --silent \
         --show-error \
         --fail \
-        --insecure \
         --location \
         --connect-timeout "${CLASHCTL_SUB_CONNECT_TIMEOUT:-5}" \
         --max-time "${CLASHCTL_SUB_TIMEOUT:-20}" \
@@ -121,24 +120,23 @@ _download_raw_config() {
         --user-agent "$CLASHCTL_SUB_UA" \
         "${hdr_opt[@]}" \
         --output "$dest" \
-        "$url" ||
+        -- "$url" ||
         wget \
             --no-verbose \
-            --no-check-certificate \
             --connect-timeout "${CLASHCTL_SUB_CONNECT_TIMEOUT:-5}" \
             --timeout "${CLASHCTL_SUB_TIMEOUT:-20}" \
             --tries "$((${CLASHCTL_SUB_RETRY:-2} + 1))" \
             --user-agent "$CLASHCTL_SUB_UA" \
             --output-document "$dest" \
-            "$url"
+            -- "$url"
     local rc=$?
 
     [ -n "$header" ] && {
         [ "$rc" -eq 0 ] && {
             # shellcheck disable=SC2034  # 供 sub.sh 读取
-            FETCH_USERINFO=$(_header_value "$header" 'subscription-userinfo')
+            FETCH_USERINFO=$(_header_value "$header" 'subscription-userinfo') || FETCH_USERINFO=''
             # shellcheck disable=SC2034
-            FETCH_FILENAME=$(_attachment_filename "$header")
+            FETCH_FILENAME=$(_attachment_filename "$header") || FETCH_FILENAME=''
         }
         /usr/bin/rm -f "$header"
     }
@@ -172,86 +170,45 @@ _attachment_filename() {
     printf '%s\n' "$filename"
 }
 
-_download_convert_config() {
-    local dest=$1
-    local url=$2
-
-    [ "${url:0:4}" = 'file' ] && return 0
-
-    # 子 shell + trap 确保任何退出路径（含 Ctrl-C）都回收自己拉起的 subconverter；
-    # 一次请求完成转换并落盘：--data-urlencode 负责参数编码，避免“先取 url_effective
-    # 再取内容”导致 subconverter 转换两遍。
-    (
-        trap '_stop_convert' EXIT
-        _start_convert || exit 1
-        curl \
-            --get \
-            --silent \
-            --show-error \
-            --fail \
-            --location \
-            --max-time "${CLASHCTL_SUB_TIMEOUT:-20}" \
-            --user-agent "$CLASHCTL_SUB_UA" \
-            --data-urlencode "target=clash" \
-            --data-urlencode "url=$url" \
-            --output "$dest" \
-            "http://127.0.0.1:${BIN_SUBCONVERTER_PORT}/sub"
-    )
-}
-
-_detect_subconverter_port() {
-    BIN_SUBCONVERTER_PORT=$("$BIN_YQ" '.server.port' "$BIN_SUBCONVERTER_CONFIG")
-    _is_port_used "$BIN_SUBCONVERTER_PORT" && {
-        local new_port
-        new_port=$(_get_random_port) || return
-        _ui_warn "端口冲突：[subconverter] ${BIN_SUBCONVERTER_PORT}，随机分配：$new_port"
-        BIN_SUBCONVERTER_PORT=$new_port
-        "$BIN_YQ" -i ".server.port = $new_port" "$BIN_SUBCONVERTER_CONFIG" 2>/dev/null
-    }
-}
-
-_start_convert() {
+# Generate from the already downloaded bytes. The generator reads generate.ini
+# next to its -f configuration and needs no listening socket or subscription URL.
+_download_convert_config() (
+    umask 077
+    local dest=$1 url=$2 work item rc=0
+    if [ ! -s "$dest" ]; then
+        case $url in
+        ss://*|ssr://*|vmess://*|vless://*|trojan://*|hysteria://*|hysteria2://*|hy2://*|tuic://*)
+            # --convert also accepts a single share link as a subscription.
+            printf '%s' "$url" | base64 -w0 >"$dest" || return 1 ;;
+        *) _download_raw_config "$dest" "$url" || return 1 ;;
+        esac
+    fi
     [ -x "$BIN_SUBCONVERTER" ] || _ci_provision subconverter || return 1
-    [ -x "$BIN_SUBCONVERTER" ] || {
-        _errorcat "subconverter 未找到或不可执行：$BIN_SUBCONVERTER"
+    work=$(mktemp -d "${CLASH_RESOURCES_DIR}/.convert.XXXXXX") || return 1
+    trap 'command rm -rf -- "$work"' EXIT
+    trap 'exit 129' HUP
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
+
+    # Share the installed templates and rules. Keep inputs, output, caches and
+    # the artifact definition private to this invocation, including on retries.
+    for item in "$BIN_SUBCONVERTER_DIR"/*; do
+        case ${item##*/} in
+        pref.yml|generate.ini|subscription.txt|result.yaml|latest.log|cache) continue ;;
+        esac
+        ln -s -- "$item" "$work/" || return 1
+    done
+    cp -- "$BIN_SUBCONVERTER_CONFIG" "$work/pref.yml" || return 1
+    cp -- "$dest" "$work/subscription.txt" || return 1
+    printf '%s\n' '[clashctl]' 'target=clash' 'url=subscription.txt' 'path=result.yaml' >"$work/generate.ini" || return 1
+    # Local files require authorization in subconverter. Generator mode runs
+    # in the foreground without publishing an API.
+    API_MODE=false timeout -k 2 "${CLASHCTL_SUB_TIMEOUT:-20}" "$BIN_SUBCONVERTER" \
+        -g --artifact clashctl -f "$work/pref.yml" >"$work/latest.log" 2>&1 || rc=$?
+    command mv -fT -- "$work/latest.log" "$BIN_SUBCONVERTER_LOG" || return 1
+    [ "$rc" -eq 0 ] && [ -s "$work/result.yaml" ] || {
+        _errorcat "订阅转换失败，请检查日志：$BIN_SUBCONVERTER_LOG"
         return 1
     }
-
-    # 先在配置端口上探活：已有可用实例则直接复用（不记录 PID，_stop_convert 不误杀他人实例）
-    BIN_SUBCONVERTER_PORT=$("$BIN_YQ" '.server.port' "$BIN_SUBCONVERTER_CONFIG")
-    local check_url="http://localhost:${BIN_SUBCONVERTER_PORT}/version"
-    curl --silent --fail "$check_url" >/dev/null 2>&1 && return 0
-
-    # 端口被其他进程占用时换端口，再拉起自己的实例并记录 PID
-    _detect_subconverter_port
-    check_url="http://localhost:${BIN_SUBCONVERTER_PORT}/version"
-    BIN_SUBCONVERTER_PID=$(
-        (
-            trap - INT TERM HUP
-            if typeset -f operation_lock_release >/dev/null 2>&1; then
-                operation_lock_release || exit 1
-            fi
-            exec "$BIN_SUBCONVERTER"
-        ) </dev/null >"$BIN_SUBCONVERTER_LOG" 2>&1 9>&- &
-        echo $!
-    )
-
-    local start now
-    start=$(date +%s)
-    while ! curl --silent --fail "$check_url" >/dev/null 2>&1; do
-        sleep 0.2
-        now=$(date +%s)
-        [ $((now - start)) -gt 10 ] && { _errorcat "订阅转换服务未启动，请检查日志：$BIN_SUBCONVERTER_LOG"; return 1; }
-    done
-    return 0
-}
-
-_stop_convert() {
-    # 仅回收自己拉起的实例，避免误杀其他并发操作正在使用的 subconverter
-    [ -n "${BIN_SUBCONVERTER_PID:-}" ] || return 0
-    kill -TERM "$BIN_SUBCONVERTER_PID" 2>/dev/null
-    sleep 0.2
-    kill -KILL "$BIN_SUBCONVERTER_PID" 2>/dev/null
-    BIN_SUBCONVERTER_PID=
-    return 0
-}
+    command mv -fT -- "$work/result.yaml" "$dest"
+)
