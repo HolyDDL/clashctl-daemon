@@ -215,14 +215,26 @@ _merge_config() {
     return 1
   fi
   if ! _valid_config "$candidate"; then
+    _errorcat '合并后的运行配置校验失败'
+    _report_runtime_list_types "$candidate"
     command rm -f -- "$candidate"
-    _errorcat '验证失败：请检查 Mixin 配置'
     return 1
   fi
   if ! command mv -f -- "$candidate" "$CLASH_CONFIG_RUNTIME"; then
     command rm -f -- "$candidate"
     return 1
   fi
+}
+
+_report_runtime_list_types() {
+  # 检查内核实际读到的文件，只输出字段名和类型，避免输出认证值。
+  "$BIN_YQ" -r -N '
+    explode(.) |
+    (select(has("authentication")) | .authentication | tag |
+      select(. != "!!seq") | "authentication 为 " + . + "，应为字符串列表"),
+    (select(.tun | has("exclude-src-port")) | .tun.exclude-src-port | tag |
+      select(. != "!!seq") | "tun.exclude-src-port 为 " + . + "，应为端口号列表")
+  ' "$1" >&2 2>/dev/null || true
 }
 
 _build_runtime_config() {
@@ -240,6 +252,13 @@ _build_runtime_config() {
       $mixin |= del(._custom) |
       (($config // {}) * $mixin) as $runtime |
       $runtime |
+
+      # 旧 Mixin 的空列表在 flow 映射里可能被 yq 写成空字符串。
+      # 被替换字段的键注释也会干扰序列化，只在生成的运行配置中清除。
+      with(select(has("authentication") and (.authentication | tag) == "!!null");
+        .authentication = [] | (.authentication | key) line_comment = "") |
+      with(select((.tun | has("exclude-src-port")) and (.tun.exclude-src-port | tag) == "!!null");
+        .tun.exclude-src-port = [] | (.tun.exclude-src-port | key) line_comment = "") |
 
       ########################################
       #                 Tun                  #

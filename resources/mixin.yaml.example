@@ -6,7 +6,7 @@ external-ui-url: https://github.com/Zephyruso/zashboard/releases/latest/download
 secret:
 
 allow-lan: false # 若开启务必设置身份验证以防暴露公网后被滥用
-authentication:
+authentication: []
   # - "username:password"
 
 # prepend  前置插入：插入到原列表开头，适用于 rules、proxies、proxy-groups
@@ -45,6 +45,6 @@ tun:
     - any:53
     - tcp://any:53
   strict-route: true
-  exclude-src-port: # 排除源端口，避免无法访问容器内服务 https://github.com/nelvko/clashctl/issues/100#issuecomment-2995667368
+  exclude-src-port: [] # 排除源端口，避免无法访问容器内服务 https://github.com/nelvko/clashctl/issues/100#issuecomment-2995667368
     # - 80
 
